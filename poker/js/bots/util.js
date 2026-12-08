@@ -1,20 +1,25 @@
 // Small shared helpers: chip rounding, action builders, hand realization.
 
 import { CLASS_INFO } from './ranges.js';
+import { chipUnitFor, snapRaiseTo, roundToChip } from '../config/structures.js';
 
 export function clamp(x, a, b) {
   return x < a ? a : x > b ? b : x;
 }
 
-/** Smallest "chip" used for bet sizes: a tenth of the BB's leading power of ten (>= 1). */
-export function chipUnit(bb) {
-  const u = Math.pow(10, Math.floor(Math.log10(Math.max(1, bb)))) / 10;
-  return Math.max(1, Math.round(u));
+/**
+ * Smallest chip in play (every live bet is a multiple of it). Takes a level-like object
+ * ({ sb, bb, ante } or a BotView's { smallBlind, bigBlind, ante }) or a big blind number; see
+ * config/structures.js chipUnitFor (single source of truth, follows the colour-up schedule:
+ * 100 at L1-12, 500 at L13-16, 1,000 at L17-20, 5,000 at L21-28 ...).
+ */
+export function chipUnit(levelOrBB) {
+  return chipUnitFor(levelOrBB);
 }
 
-export function roundChips(x, bb) {
-  const u = chipUnit(bb);
-  return Math.max(u, Math.round(x / u) * u);
+/** Round to the chip unit (never below one chip). `unit` may be a unit or omitted (then the bb's unit). */
+export function roundChips(x, bb, unit = chipUnitFor(bb)) {
+  return Math.max(unit, roundToChip(x, unit));
 }
 
 export function pct(x) {
@@ -26,14 +31,15 @@ export function bbs(chips, bb) {
   return v >= 10 ? `${Math.round(v)} BB` : `${(Math.round(v * 10) / 10)} BB`;
 }
 
-/** Raise/bet to `to` chips: rounded, clamped to [minRaiseTo, maxRaiseTo], all-in near the max. */
+/**
+ * Raise/bet to `to` chips: snapped to the chip grid (a multiple of the smallest chip in play, at least
+ * minRaiseTo), all-in near the max. Only an all-in can be an odd amount (QA-02).
+ */
 export function raiseAction(ctx, to, why) {
   if (!ctx.canRaise) return ctx.toCall > 0 ? { type: 'call', why } : { type: 'check', why };
-  let amt = roundChips(to, ctx.bb);
+  if (to >= ctx.maxRaiseTo * 0.9) return { type: 'allin', why };
+  const amt = snapRaiseTo(to, ctx, ctx.chipUnit || chipUnitFor(ctx.bb));
   if (amt >= ctx.maxRaiseTo * 0.9) return { type: 'allin', why };
-  amt = Math.max(amt, ctx.minRaiseTo);
-  amt = Math.min(amt, ctx.maxRaiseTo);
-  if (amt >= ctx.maxRaiseTo) return { type: 'allin', why };
   return { type: ctx.currentBet > 0 ? 'raise' : 'bet', amount: amt, why };
 }
 

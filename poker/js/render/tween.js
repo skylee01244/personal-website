@@ -59,6 +59,11 @@ export class Animator {
   /** True when animations must be skipped right now. */
   get skipping() { return this.instant || isHidden(); }
   get busy() { return this._tweens.length > 0; }
+  /** True while a tween that actually changes something runs (plain waits do not count; QA-16). */
+  get moving() {
+    for (const tw of this._tweens) if (tw.update && !tw.done) return true;
+    return false;
+  }
 
   /**
    * Run update(easedProgress, rawProgress) for `dur` ms (at 1x speed), after `delay` ms.

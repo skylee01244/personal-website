@@ -194,20 +194,42 @@ export function postflopDecide(ctx, B) {
 
   // ================= facing a bet =================
   const aggSeat = ctx.cs.aggressor !== null ? ctx.cs.aggressor : (ctx.opps[0] && ctx.opps[0].seat);
-  let need = ctx.potOdds;
   const stackAfter = ctx.stack - ctx.toCall;
+  // Equity needed to call = pot odds + these parts (positive = harder to call). The parts are kept for the
+  // coach (QA-04), so its reason names what really drove the decision.
+  const parts = [];
   if (!river) {
-    if (strongDraw && stackAfter > ctx.pot * 0.8) need -= street === 'flop' ? 0.06 : 0.04;
-    else if (info.draws.outs >= 4 && stackAfter > ctx.pot) need -= 0.02;
-    if (street === 'flop' && info.madeRank >= 2 && info.madeRank <= 4) need += 0.015;
+    if (strongDraw && stackAfter > ctx.pot * 0.8) parts.push({ k: 'implied', add: street === 'flop' ? -0.06 : -0.04, label: `your draw (${info.draws.outs} outs) has implied odds` });
+    else if (info.draws.outs >= 4 && stackAfter > ctx.pot) parts.push({ k: 'implied', add: -0.02, label: 'your draw has some implied odds' });
+    if (street === 'flop' && info.madeRank >= 2 && info.madeRank <= 4) parts.push({ k: 'rio', add: 0.015, label: 'one pair has reverse implied odds (you pay off when beaten)' });
   }
-  need += 0.03 * ctx.behind.length;
-  need += p.callMargin + mods.call;
+  if (ctx.behind.length) parts.push({ k: 'behind', add: 0.03 * ctx.behind.length, label: `${ctx.behind.length} player${ctx.behind.length > 1 ? 's' : ''} still to act behind you` });
+  // QA-23: loose callers (stations, negative call margins) are sticky with pairs and draws, not with air.
+  const hasPair = info.madeRank >= 2;
+  const drawing = !river && info.draws.outs >= 4;
+  let callM = p.callMargin + mods.call;
+  if (callM < 0 && !hasPair && !drawing) callM = 0.02;
+  if (callM) parts.push({ k: 'margin', add: callM, label: callM > 0 ? 'a bet usually means a real hand' : 'they bluff enough to call wider' });
+  // QA-23: no big call-offs with nothing. A call of >= 40 BB (or half the stack when that is >= 25 BB) with
+  // no pair and no strong draw is a fold, unless the bettor is a known maniac (the pro's read) or we hold the
+  // nuts; and a deep call with one pair needs a few points more (they rarely bet this much with worse).
+  const toCallBB = ctx.toCall / ctx.bb;
+  const bigCall = toCallBB >= 40 || (ctx.toCall >= 0.5 * ctx.stack && toCallBB >= 25);
+  const aggName = aggSeat !== undefined && aggSeat !== null && ctx.bySeat[aggSeat] ? ctx.bySeat[aggSeat].name : null;
+  const maniacRead = !!(p.exploit && B.opp && aggName && B.opp.classify(aggName) === 'maniac');
+  if (bigCall && !hasPair && !(strongDraw && !river) && !lock && !maniacRead) {
+    parts.push({ k: 'air', add: 1, label: `calling off ${Math.round(toCallBB)} BB with no pair and no draw is never right here` });
+  } else if (toCallBB >= 30 && info.cat === 1 && !(strongDraw && !river) && !lock) {
+    const add = clamp(0.03 * toCallBB / 30, 0.03, 0.08) * (callM < 0 ? 0.5 : 1);
+    parts.push({ k: 'deep', add, label: `a ${Math.round(toCallBB)} BB call with one pair: big bets are rarely worse hands` });
+  }
   let prem = 0;
   if (ctx.toCall >= 0.3 * ctx.stackTotal && aggSeat !== undefined && aggSeat !== null) prem = icmPremium(ctx, aggSeat, p.icm);
-  need += prem;
+  if (prem) parts.push({ k: 'icm', add: prem, label: `ICM adds ~${pct(prem)} (busting costs more than doubling up gains)` });
+  let need = ctx.potOdds;
+  for (const q of parts) need += q.add;
   const oddsTxt = `getting ${((ctx.cappedPot) / ctx.toCall).toFixed(1)}:1, need ${pct(ctx.potOdds)}${prem > 0.005 ? ` (+${pct(prem)} ICM)` : ''}`;
-  const info2 = { ...base, potOdds: ctx.potOdds, icm: prem };
+  const info2 = { ...base, potOdds: ctx.potOdds, icm: prem, need, needWhy: parts, R: 1, realized: eq };
 
   const raiseTh = (river ? 0.84 : street === 'turn' ? 0.8 : 0.76) + p.raiseShift + (nOpp > 1 ? 0.05 : 0);
   const raiseTo = (f) => ctx.currentBet + f * (ctx.pot + ctx.toCall);

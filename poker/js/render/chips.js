@@ -11,6 +11,8 @@
 //     leader's pile never spreads into neighbouring seats.
 //   The disc COLOURS come from a realistic breakdown of the amount (what a live player would hold), scaled to N.
 
+import { BLIND_LADDER, chipUnitForLevel } from '../config/structures.js';
+
 export const DENOMS = [
   { v: 100, base: '#202026', edge: '#f2f2f2', inlay: '#3c3c46', ink: '#ffffff' },
   { v: 500, base: '#6b3fa8', edge: '#ffffff', inlay: '#8f6ac8', ink: '#ffffff' },
@@ -29,14 +31,19 @@ export function denomIndex(v) {
 }
 
 /**
- * Colour-up rule: the smallest chip in play is the largest denomination <= max(100, bb / 4).
- * bb 200..799 -> 100, bb 2,000 -> 500, bb 4,000 -> 1K, bb 20K -> 5K, bb 100K -> 25K, bb 400K -> 100K.
+ * Colour-up rule (change 0010): the smallest chip in play follows the tournament's colour-up schedule in
+ * config/structures.js (the single source of truth the bots and the engine also use): the unit of the
+ * highest ladder level whose big blind is <= bb. bb 200..3,000 -> 100 (T100 is needed up to 1,500/3,000),
+ * 4,000..8,000 -> 500, 10K..20K -> 1K, 30K..160K -> 5K, 200K..800K -> 25K, 1.2M+ -> 100K.
  * Monotonic in bb, so small chips disappear as the blinds rise and never come back.
  */
 export function minDenomFor(bb) {
-  const lim = Math.max(100, (Number(bb) || 0) / 4);
+  const b = Number(bb) || 0;
+  let lvl = 1;
+  for (let i = 0; i < BLIND_LADDER.length; i++) if (BLIND_LADDER[i].bb <= b) lvl = i + 1;
+  const u = chipUnitForLevel(lvl);
   let d = VALUES[0];
-  for (const v of VALUES) if (v <= lim) d = v;
+  for (const v of VALUES) if (v <= u) d = v;
   return d;
 }
 

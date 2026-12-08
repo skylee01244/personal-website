@@ -49,14 +49,16 @@ export const STACK_SIGMA = 0.6; // lognormal sigma of the modelled field stack d
 
 /**
  * Stack drawn from a lognormal distribution with mean `avg`, clamped to
- * [minFrac * avg, maxFrac * avg] (and to `max` if given), rounded to `round` chips.
+ * [minFrac * avg, maxFrac * avg] (and to `max` if given), rounded to `round` chips (pass the
+ * level's chip unit, config/structures.js chipUnitFor, so stacks are whole chips in play).
+ * Only when `max` is below one `round` is the result not a multiple of `round`.
  */
 export function drawStack(rng, avg, { sigma = STACK_SIGMA, minFrac = 0.15, maxFrac = 4, round = 100, max = Infinity } = {}) {
   const raw = avg * Math.exp(sigma * rng.normal() - (sigma * sigma) / 2);
   let s = Math.min(Math.max(raw, avg * minFrac), avg * maxFrac, max);
   s = Math.round(s / round) * round;
   if (s < round) s = Math.min(round, Math.floor(max));
-  if (s > max) s = Math.floor(max);
+  if (s > max) s = Math.floor(max / round) * round || Math.floor(max);
   return Math.max(1, Math.floor(s));
 }
 
@@ -130,14 +132,18 @@ export class FieldModel {
     return k;
   }
 
-  /** A realistic stack for a player leaving the field (refill), keeping the rest sensible. */
-  drawRefillStack() {
+  /**
+   * A realistic stack for a player leaving the field (refill), keeping the rest sensible.
+   * `unit` = the smallest chip in play (config/structures.js chipUnitFor(level)): the stack is a whole
+   * number of those chips, like a real bag moved from a broken table (QA-02).
+   */
+  drawRefillStack({ unit = 100 } = {}) {
     if (this.players <= 0) throw new Error('FieldModel: no players left');
     if (this.players === 1) return this.chips;
     const avg = this.avgStack;
     const keep = Math.ceil(avg * 0.25) * (this.players - 1); // the remaining players keep >= 25% of avg each
     const max = Math.max(1, this.chips - keep);
-    return drawStack(this.rng, avg, { max });
+    return drawStack(this.rng, avg, { max, round: Math.max(1, unit | 0) });
   }
 
   /** Remove one player holding `stack` chips (moved to the hero's table). */

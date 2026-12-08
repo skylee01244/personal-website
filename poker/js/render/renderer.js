@@ -11,12 +11,12 @@
 //     nothing moves and idle animation is off, and idles at ~25 fps otherwise.
 
 import { Animator, Ease, lerp, clamp, bump, seg } from './tween.js';
-import { computeLayout, potSpots, cardSlots } from './layout.js';
+import { computeLayout, potSpots, cardSlots, occupancyScale, plateRect, rectsOverlap } from './layout.js';
 import { ChipArt, visualGroups, minDenomFor, discList, fmtAmount } from './chips.js';
 import { CardArt } from './cards.js';
 import { Stickman } from './stickman.js';
 import { Dealer, drawDeck, drawBurn, drawMuck } from './dealer.js';
-import { Effects, Pills, Plates, makeStyles, drawTurnRing, drawBubble } from './effects.js';
+import { Effects, Pills, Plates, makeStyles, drawTurnRing, drawTurnPlate, drawThinkingBar, drawBubble } from './effects.js';
 import { SoundFX } from './sound.js';
 
 /** Bet animation variant weights per bot profile. */
@@ -54,6 +54,8 @@ function mkSeat(i) {
 }
 
 const TAU = Math.PI * 2;
+/** Frame rate when only the turn ring / chat bubbles / idle life move (QA-16: battery). */
+export const AMBIENT_FPS = 24;
 
 export class TableRenderer {
   constructor(canvas, opts = {}) {
@@ -93,8 +95,11 @@ export class TableRenderer {
     this._gen = 0;
     this._chain = Promise.resolve();
     this._raf = 0;
+    this._ambT = 0;
     this._lastT = 0;
     this._lastDraw = 0;
+    /** Drawn frames by kind (perf tests / battery checks): full-rate animation vs ambient (ring, idle). */
+    this.frameStats = { anim: 0, ambient: 0 };
     this._shake = { x: 0, y: 0 };
     this._artGen = 0;
     this._destroyed = false;
@@ -193,6 +198,7 @@ export class TableRenderer {
       sv.man.dim = sv.folded ? 1 : 0;
       deadMoney += Math.max(0, (p.totalIn || 0) - (p.bet || 0));
     }
+    this._updateScale(false); // owner item C: the occupied-seat count sets the seat scale
     const potSum = this.pots.reduce((s, p) => s + p.amount, 0);
     if (!potSum && deadMoney > 0) this.dead = deadMoney;
     this.burnN = board.length >= 5 ? 3 : board.length === 4 ? 2 : board.length >= 3 ? 1 : 0;
@@ -231,6 +237,8 @@ export class TableRenderer {
     this.anim.finishAll();
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = 0;
+    if (this._ambT) clearTimeout(this._ambT);
+    this._ambT = 0;
     document.removeEventListener('visibilitychange', this._onVis);
     if (this._ro) this._ro.disconnect();
     this.sound.destroy();
@@ -242,7 +250,15 @@ export class TableRenderer {
 
   _relayout() {
     if (!this._W) return;
-    this.L = computeLayout(this._W, this._H, this.n, this.hero);
+    this._layout();
+    this._renderStatic();
+    this._draw(performance.now() / 1000);
+    this._wake();
+  }
+
+  /** Seat geometry + size-dependent sprite caches (no static layer: the table does not change with the scale). */
+  _layout() {
+    this.L = computeLayout(this._W, this._H, this.n, this.hero, { scale: this._scaleCur || 1, occupied: this._occupiedSeats() });
     this.chipArt.configure(this.L.chipR, this.dpr);
     this.cardArt.configure(this.dpr, this.opts.fourColor);
     this.cardArt.clear();
@@ -250,10 +266,39 @@ export class TableRenderer {
     this.plates.configure(this.dpr); this.plates.clear();
     this.styles = makeStyles(this.L);
     this._artGen++;
-    this._renderStatic();
     if (this.btn.seat != null || this.button != null) this._placeButton();
-    this._draw(performance.now() / 1000);
-    this._wake();
+  }
+
+  _occupiedSeats() {
+    const out = [];
+    for (const sv of this.seats || []) if (sv.occ && !sv.leaving) out.push(sv.seat);
+    return out;
+  }
+
+  /**
+   * Owner item C: as players are eliminated everything at the seats grows (occupancyScale: 1.0 at 8-10
+   * occupied seats up to 1.5 at 2-3). The change animates over ~500 ms (not awaited, never blocks play());
+   * instant mode / hidden tabs jump.
+   */
+  _updateScale(animate = true) {
+    if (!this._W) return;
+    const occ = this._occupiedSeats().length;
+    const target = occupancyScale(occ || this.n);
+    const from = this._scaleCur || 1;
+    if (Math.abs(target - from) < 0.005 && this._scaleKey === occ) return;
+    this._scaleKey = occ;
+    const tok = (this._scaleTok = (this._scaleTok || 0) + 1);
+    if (!animate || this.anim.skipping) {
+      this._scaleCur = target;
+      this._layout();
+      this._wake();
+      return;
+    }
+    this._tw(500, (k) => {
+      if (this._scaleTok !== tok) return;
+      this._scaleCur = lerp(from, target, k);
+      this._layout();
+    }, Ease.inOutCubic);
   }
 
   /**
@@ -405,7 +450,7 @@ export class TableRenderer {
   }
 
   _resetHandVisuals(sv) {
-    sv.revealP = 0; sv.revealed = false; sv.handLabel = null; sv.handWin = false; sv.win = 0; sv.badgePop = 0;
+    sv.revealP = 0; sv.revealed = false; sv.handLabel = null; sv.handWin = false; sv.win = 0; sv.badgePop = 0; sv.shoving = false;
     sv.pileHide = false; sv.betHide = false; sv.pileAlpha = 1;
     for (const cv of sv.cardsV) { cv.flip = 1; cv.fly = false; cv.lift = 0; }
     if (sv.man) { sv.man.dim = 0; sv.man.slump = 0; sv.man.cheer = 0; sv.man.hop = 0; sv.man.lean = 0; sv.man.shock = 0; sv.man.lookDown = 0; for (const h of sv.man.hand) { h.w = 0; h.lift = 0; } }
@@ -556,7 +601,10 @@ export class TableRenderer {
   _floater(s, text, style, life = 1.5) {
     const S = this.L.seats[s];
     if (!S || !this._fxOn) return;
-    this.fx.floater(text, this.styles[style] || this.styles.action, S.label.x, S.label.y, { seat: s, life, rise: this.L.u * 0.5 });
+    const P = S.plate;
+    // seen from behind, the head sits just above the plate: the floater goes above the head instead
+    const top = S.view === 'back' ? Math.min(P.y - P.h / 2, S.head.y - 0.62 * S.b) : P.y - P.h / 2;
+    this.fx.floater(text, this.styles[style] || this.styles.action, P.x, top, { seat: s, life, rise: this.L.u * 0.35, below: P.y + P.h / 2 });
     this._wake();
   }
 
@@ -654,6 +702,7 @@ export class TableRenderer {
     this.pots = []; this.dead = 0; this.potV = [];
     this.sbSeat = e.sbSeat; this.bbSeat = e.bbSeat;
     this.street = 'preflop';
+    this._updateScale(true);
 
     // dealer button slides to its new seat
     const prev = this.btn.visible ? { x: this.btn.x, y: this.btn.y } : null;
@@ -1066,69 +1115,68 @@ export class TableRenderer {
     await home;
   }
 
-  /** All-in: lean in and shove the whole pile with both hands; columns slide as a group with scatter. */
+  /**
+   * All-in shove (QA-14): both hands cup the back of the WHOLE pile, the player leans in over the rail and slides
+   * every column all the way to the betting line in ~900 ms (1x), the hands staying behind the chips; the big
+   * "ALL IN" floater pops as the chips start to move and the burst / shake hit when they reach the line. The plate
+   * badge waits for the shove (sv.shoving), so it can no longer appear ~850 ms before the chips move.
+   */
   async _shoveAnim(s, amount, to, g) {
     const L = this.L, S = L.seats[s], sv = this.seats[s], man = sv.man;
     const before = sv.dStack;
     if (!man) { sv.dBet = to; this._allInMoment(s, true); return; }
+    sv.shoving = true;
     const pileAmt = Math.max(before, amount);
     const groups = visualGroups(pileAmt, this.bb, this.minD);
     const cols = this._columnsFor(groups, 'stack', s);
     const P = { x: S.stack.x, y: S.stack.y };
-    // both hands go to either side of the pile, a bit behind it
-    const tx = S.tx, ty = S.ty;
-    const half = Math.max(L.u * 0.7, cols.halfW + L.chipR * 0.6);
-    const back = 0.45 * L.u;
-    const hA = { x: P.x - tx * half + S.nx * back, y: P.y - ty * half + S.ny * back };
-    const hB = { x: P.x + tx * half + S.nx * back, y: P.y + ty * half + S.ny * back };
+    const dest = { x: S.bet.x, y: S.bet.y };
+    // push direction (pile -> betting line) and its perpendicular
+    const dl = Math.hypot(dest.x - P.x, dest.y - P.y) || 1;
+    const ux = (dest.x - P.x) / dl, uy = (dest.y - P.y) / dl, px = -uy, py = ux;
+    const half = Math.max(L.u * 0.5 * S.k, cols.halfW + L.chipR * 0.55);
+    const back = L.chipR * 1.25 + L.u * 0.12;
+    const hA = { x: P.x - ux * back + px * half, y: P.y - uy * back + py * half };
+    const hB = { x: P.x - ux * back - px * half, y: P.y - uy * back - py * half };
     // map hands: hand 0 is the screen-left (or upper) one
     const pickA = S.view === 'side' ? (hA.y <= hB.y ? hA : hB) : (hA.x <= hB.x ? hA : hB);
     const pickB = pickA === hA ? hB : hA;
     man.shock = 1;
+    // 1. both hands to the back corners of the pile, starting to lean in
     await Promise.all([
-      this._moveHand(man, 0, pickA.x, pickA.y, 260, Ease.outQuad),
-      this._moveHand(man, 1, pickB.x, pickB.y, 260, Ease.outQuad),
-      this._tween(man, 'lean', 0.45, 260),
+      this._moveHand(man, 0, pickA.x, pickA.y, 280, Ease.outQuad),
+      this._moveHand(man, 1, pickB.x, pickB.y, 280, Ease.outQuad),
+      this._tween(man, 'lean', 0.5, 280),
     ]);
-    if (g !== this._gen) return;
-    // pile becomes flying columns
+    if (g !== this._gen) { sv.shoving = false; return; }
+    // 2. the whole pile becomes flying columns; the ALL IN floater pops with the push
     sv.dStack = sv.stack;
     const flies = cols.list.map((c) => this._addFly({ type: 'col', v: c.v, n: c.n, x: P.x + c.x, y: P.y + c.y, ox: c.x, oy: c.y, alpha: 1 }));
-    const dest = { x: S.bet.x, y: S.bet.y };
-    const push = { x: lerp(P.x, dest.x, 0.7), y: lerp(P.y, dest.y, 0.7) };
-    const scat = flies.map(() => ({ x: (Math.random() - 0.5) * L.chipR * 1.6, y: (Math.random() - 0.5) * L.chipRy * 1.6, d: Math.random() * 0.12 }));
+    const scat = flies.map((_, j) => ({ x: (Math.sin(j * 12.9898) * 0.5) * L.chipR * 1.2, y: (Math.cos(j * 78.233) * 0.5) * L.chipRy * 1.2, d: ((j * 37) % 10) / 100 }));
     this.sound.allin();
+    this._floater(s, 'ALL IN ' + fmtAmount(to), 'allin', 2.1);
     const H0 = man.hand[0], H1 = man.hand[1];
     const a0 = { x: H0.x, y: H0.y }, a1 = { x: H1.x, y: H1.y };
-    // the shove (both hands slide forward with the chips)
-    await this._tw(620, (k) => {
-      const dx = (push.x - P.x) * k, dy = (push.y - P.y) * k;
+    // 3. the slide: all the way to the line, the hands behind the chips, the chest coming over the rail
+    await this._tw(900, (k, raw) => {
+      const dx = (dest.x - P.x) * k, dy = (dest.y - P.y) * k;
       H0.x = a0.x + dx; H0.y = a0.y + dy; H1.x = a1.x + dx; H1.y = a1.y + dy;
       flies.forEach((f, j) => {
         const kk = clamp(k * (1 + scat[j].d) - scat[j].d * 0.5, 0, 1);
-        f.x = P.x + f.ox + (push.x - P.x) * kk + scat[j].x * k * 0.5;
-        f.y = P.y + f.oy + (push.y - P.y) * kk + scat[j].y * k * 0.5;
+        const spread = 0.3 + 0.7 * raw; // the columns loosen a little as they slide
+        f.x = P.x + f.ox * (1 - 0.15 * raw) + (dest.x - P.x) * kk + scat[j].x * spread;
+        f.y = P.y + f.oy * (1 - 0.15 * raw) + (dest.y - P.y) * kk + scat[j].y * spread;
       });
-      man.lean = 0.45 + 0.55 * k;
-    }, Ease.inOutCubic);
-    if (g !== this._gen) { for (const f of flies) this._removeFly(f); return; }
-    this._allInMoment(s, true);
-    // release: the chips slide on to the bet area, the player sits back
-    const glide = this._tw(360, (k) => {
-      flies.forEach((f, j) => {
-        const sx = push.x + f.ox + scat[j].x * 0.5, sy = push.y + f.oy + scat[j].y * 0.5;
-        f.x = lerp(sx, dest.x + f.ox * 0.85 + scat[j].x, k);
-        f.y = lerp(sy, dest.y + f.oy * 0.85 + scat[j].y, k);
-      });
-    }, Ease.outCubic);
-    const home = Promise.all([this._releaseHand(man, 0, 420), this._releaseHand(man, 1, 420), this._tween(man, 'lean', 0.1, 420)]);
-    await glide;
-    if (g !== this._gen) { for (const f of flies) this._removeFly(f); return; }
-    // settle into the bet pile
-    await this._wait(120);
+      man.lean = 0.5 + 0.5 * Math.min(1, raw * 1.4);
+    }, Ease.inOutQuad);
+    if (g !== this._gen) { for (const f of flies) this._removeFly(f); sv.shoving = false; return; }
+    // 4. impact at the line: burst, sparks, shake; the chips settle into the bet pile
+    this._allInMoment(s, true, false);
     for (const f of flies) this._removeFly(f);
     sv.dBet = to;
-    await home;
+    sv.shoving = false;
+    // 5. sit back
+    await Promise.all([this._releaseHand(man, 0, 380), this._releaseHand(man, 1, 380), this._tween(man, 'lean', 0, 420)]);
     man.shock = 0;
     man.lean = 0;
   }
@@ -1142,7 +1190,7 @@ export class TableRenderer {
     return { sprite, list, halfW };
   }
 
-  _allInMoment(s, big) {
+  _allInMoment(s, big, floater = true) {
     const L = this.L, S = L.seats[s], sv = this.seats[s];
     sv.badgePop = 1;
     const at = big ? S.bet : S.stack;
@@ -1151,7 +1199,7 @@ export class TableRenderer {
       this.fx.sparks(at.x, at.y, big ? 26 : 10, L.u * 9);
       if (big) this.fx.shake(L.u * 0.28, 0.4);
     }
-    this._floater(s, 'ALL IN' + (sv.bet ? ' ' + fmtAmount(sv.bet) : ''), 'allin', 1.9);
+    if (floater) this._floater(s, 'ALL IN' + (sv.bet ? ' ' + fmtAmount(sv.bet) : ''), 'allin', 1.9);
     this._tw(500, (k) => { sv.badgePop = 1 - k; }, Ease.outQuad);
     this._wake();
   }
@@ -1288,7 +1336,7 @@ export class TableRenderer {
     const cards = e.cards && e.cards.length === 2 ? e.cards.slice() : sv.cards;
     sv.cards = cards;
     sv.hasCards = true;
-    const label = e.hand ? e.hand.name || e.hand.description : null;
+    const label = handPill(e.hand);
     if (s === this.hero) {
       for (let k = 0; k < 2; k++) { sv.cardsV[k].state = 'up'; sv.cardsV[k].card = cards ? cards[k] : null; }
       sv.handLabel = label;
@@ -1328,6 +1376,15 @@ export class TableRenderer {
   }
 
   // ---------------------------------------------------------------------------------------------
+  /**
+   * Pot award (QA-13). At 1x:
+   *   1. the dealer leans in and draws the pot in front of him with both hands (~340 ms; the pot is out of reach);
+   *   2. a split pot divides into one pile per winner (~200 ms);
+   *   3. the dealer PUSHES: hands and chips move together toward the winner for the first part of the trip, then
+   *      the chips glide on the full distance to the winner's betting line (~820 ms in all, readable on a phone);
+   *      the winner already reaches out with both arms to meet them;
+   *   4. the winner rakes the chips in with both arms, leaning over the table (~480 ms), then cheers (not awaited).
+   */
   async _onAward(e, g) {
     const L = this.L, dm = this.dealer;
     const winners = (e.winners || []).filter((w) => this.seats[w.seat] && this.seats[w.seat].occ);
@@ -1341,83 +1398,106 @@ export class TableRenderer {
     for (const w of winners) {
       const sv = this.seats[w.seat];
       sv.handWin = true;
-      if (e.hand) sv.handLabel = e.hand.name || e.hand.description;
+      if (e.hand) sv.handLabel = handPill(e.hand);
       this._tween(sv, 'win', 1, 250);
-      this._floater(w.seat, '+' + fmtAmount(w.amount), 'win', 2.0);
+      this._floater(w.seat, '+' + fmtAmount(w.amount), 'win', 2.2);
     }
     // losers who showed: slump
     const winSet = new Set(winners.map((w) => w.seat));
     for (const sv of this.seats) if (sv.occ && sv.revealed && !winSet.has(sv.seat) && sv.man && !sv.handWin) this._tween(sv.man, 'slump', 1, 450);
-    // dealer reaches behind the pot
-    const behind = { x: spot.x, y: spot.y - L.u * 0.55 };
-    await Promise.all([
-      this._moveHand(dm, 0, behind.x - L.u * 0.7, behind.y, 180, Ease.outQuad),
-      this._moveHand(dm, 1, behind.x + L.u * 0.7, behind.y, 180, Ease.outQuad),
-      this._tween(dm, 'lean', 0.8, 180),
-    ]);
-    if (g !== this._gen) return;
-    if (pv) pv.amount = 0;
     const shares = winners.length ? winners : [];
-    const flies = shares.map((w, j) => {
-      const off = (j - (shares.length - 1) / 2) * L.u * 0.9;
-      const sprite = this._pileFor(w.amount, 'pot', 70 + j, false);
-      return this._addFly({ type: 'pile', sprite, x: spot.x + off, y: spot.y, alpha: 1, w });
-    });
-    this.sound.chip(4, 0.05);
-    // dealer pushes (all shares start together; for a split, the pile visibly divides)
-    const starts = flies.map((f) => ({ x: f.x, y: f.y }));
+    // where each share is pushed to (between the winner's pile and betting line) and the main push direction
     const rake = shares.map((w) => {
       const S = L.seats[w.seat];
-      return { x: lerp(S.stack.x, S.bet.x, 0.55), y: lerp(S.stack.y, S.bet.y, 0.55) };
+      return { x: lerp(S.stack.x, S.bet.x, 0.5), y: lerp(S.stack.y, S.bet.y, 0.5) };
     });
-    const D0 = { x: dm.hand[0].x, y: dm.hand[0].y }, D1 = { x: dm.hand[1].x, y: dm.hand[1].y };
+    // 1. the dealer leans in and draws the pot in front of him (the pot sits far down the felt, out of reach):
+    //    the hands come forward and the chips slide up into them (~340 ms)
+    const G = { x: L.cx, y: L.deck.y + L.u * 2.4 };
+    const main = rake.length ? rake[0] : { x: G.x, y: G.y + L.u };
+    const dl = Math.hypot(main.x - G.x, main.y - G.y) || 1;
+    const ux = (main.x - G.x) / dl, uy = (main.y - G.y) / dl, px = -uy, py = ux;
+    const back = L.chipR * 1.7 + L.u * 0.15, spread = L.u * 0.7;
+    const b0 = { x: G.x - ux * back + px * spread, y: G.y - uy * back + py * spread };
+    const b1 = { x: G.x - ux * back - px * spread, y: G.y - uy * back - py * spread };
+    const [hl, hr] = b0.x <= b1.x ? [b0, b1] : [b1, b0];
+    if (pv) pv.amount = 0;
+    const flies = shares.map((w, j) => {
+      const sprite = this._pileFor(w.amount, 'pot', 70 + j, false);
+      return this._addFly({ type: 'pile', sprite, x: spot.x, y: spot.y, alpha: 1, w });
+    });
+    this.sound.chip(4, 0.05);
+    await Promise.all([
+      this._moveHand(dm, 0, hl.x, hl.y, 300, Ease.outQuad),
+      this._moveHand(dm, 1, hr.x, hr.y, 300, Ease.outQuad),
+      this._tween(dm, 'lean', 1, 300),
+      this._tw(340, (k) => { for (const f of flies) { f.x = lerp(spot.x, G.x, k); f.y = lerp(spot.y, G.y, k); } }, Ease.inOutQuad),
+    ]);
+    if (g !== this._gen) { for (const f of flies) this._removeFly(f); return; }
+    // 2. a split pot visibly divides in front of the dealer
     if (shares.length > 1) {
-      // split: shares slide apart first
-      await this._tw(180, (k) => { flies.forEach((f, j) => { f.x = starts[j].x + (j - (shares.length - 1) / 2) * L.u * 0.6 * k; }); }, Ease.outQuad);
-      flies.forEach((f, j) => { starts[j].x = f.x; });
+      await this._tw(220, (k) => { flies.forEach((f, j) => { f.x = G.x + (j - (shares.length - 1) / 2) * L.u * 1.2 * k; }); }, Ease.outQuad);
     }
-    const mainDir = rake.length ? rake[0] : spot;
-    await this._tw(440, (k) => {
+    const starts = flies.map((f) => ({ x: f.x, y: f.y }));
+    // 3. the push: both hands stay on the back of the chips and push them toward the winner (they stop at full
+    //    reach, the chips glide on the full distance to the winner's betting line); the winners reach out to meet
+    //    the chips from about halfway.
+    const D0 = { x: dm.hand[0].x, y: dm.hand[0].y }, D1 = { x: dm.hand[1].x, y: dm.hand[1].y };
+    const reach = shares.map(async (w, j) => {
+      const sv = this.seats[w.seat], S = L.seats[w.seat], man = sv.man;
+      if (!man) return;
+      await this._wait(360);
+      if (g !== this._gen) return;
+      const r = rake[j], side = L.u * 0.9 * S.k;
+      const t1 = S.view === 'side' ? { x: r.x, y: r.y - side } : { x: r.x - side, y: r.y };
+      const t2 = S.view === 'side' ? { x: r.x, y: r.y + side } : { x: r.x + side, y: r.y };
+      const [q0, q1] = (S.view === 'side' ? t1.y <= t2.y : t1.x <= t2.x) ? [t1, t2] : [t2, t1];
+      await Promise.all([
+        this._moveHand(man, 0, q0.x, q0.y, 380, Ease.outQuad),
+        this._moveHand(man, 1, q1.x, q1.y, 380, Ease.outQuad),
+        this._tween(man, 'lean', 0.95, 380),
+      ]);
+    });
+    const PUSH = 820;
+    const reachMax = 3.2 * this.dealer.sk.b; // how far the hands can follow the chips from where they start
+    await this._tw(PUSH, (k, raw) => {
       flies.forEach((f, j) => { f.x = lerp(starts[j].x, rake[j].x, k); f.y = lerp(starts[j].y, rake[j].y, k); });
-      const kk = Math.min(1, k * 1.6) * 0.35;
-      const dx = (mainDir.x - spot.x) * kk, dy = (mainDir.y - spot.y) * kk;
+      // the hands ride on the back of the main pile until they run out of reach, then hold the follow-through
+      const d = Math.min(Math.hypot(main.x - starts[0].x, main.y - starts[0].y) * k, reachMax);
+      const back2 = raw > 0.7 ? (raw - 0.7) / 0.3 : 0;
+      const dx = ux * d * (1 - back2 * 0.5), dy = uy * d * (1 - back2 * 0.5);
       dm.hand[0].x = D0.x + dx; dm.hand[0].y = D0.y + dy; dm.hand[1].x = D1.x + dx; dm.hand[1].y = D1.y + dy;
     }, Ease.inOutCubic);
     if (g !== this._gen) { for (const f of flies) this._removeFly(f); return; }
-    const dHome = Promise.all([this._releaseHand(dm, 0, 240), this._releaseHand(dm, 1, 240), this._tween(dm, 'lean', 0, 240)]);
-    // winners rake the chips into their pile with both arms
+    const dHome = Promise.all([this._releaseHand(dm, 0, 300), this._releaseHand(dm, 1, 300), this._tween(dm, 'lean', 0, 300)]);
+    await reach;
+    // 4. the winners rake the chips into their pile with both arms
     await Promise.all(shares.map(async (w, j) => {
       const sv = this.seats[w.seat], S = L.seats[w.seat], man = sv.man, f = flies[j];
       if (!man) { this._removeFly(f); sv.dStack += w.amount; return; }
-      const r = rake[j];
-      const side = L.u * 0.75;
-      await Promise.all([
-        this._moveHand(man, 0, r.x - (S.view === 'side' ? 0 : side) + S.nx * -0.4 * L.u, r.y - (S.view === 'side' ? side : 0) - S.ny * 0.4 * L.u, 180, Ease.outQuad),
-        this._moveHand(man, 1, r.x + (S.view === 'side' ? 0 : side) + S.nx * -0.4 * L.u, r.y + (S.view === 'side' ? side : 0) - S.ny * 0.4 * L.u, 180, Ease.outQuad),
-        this._tween(man, 'lean', 0.8, 180),
-      ]);
       if (g !== this._gen) return;
       const H0 = man.hand[0], H1 = man.hand[1];
       const a0 = { x: H0.x, y: H0.y }, a1 = { x: H1.x, y: H1.y };
       const fx0 = f.x, fy0 = f.y;
-      await this._tw(320, (k) => {
+      await this._tw(480, (k) => {
         const dx = (S.stack.x - fx0) * k, dy = (S.stack.y - fy0) * k;
         f.x = fx0 + dx; f.y = fy0 + dy;
-        H0.x = a0.x + dx; H0.y = a0.y + dy; H1.x = a1.x + dx; H1.y = a1.y + dy;
-        man.lean = 0.8 * (1 - k);
+        // the arms sweep in together, closing around the chips
+        H0.x = lerp(a0.x, S.stack.x - (S.view === 'side' ? 0 : L.u * 0.5), k); H0.y = lerp(a0.y + dy * 0, S.stack.y - (S.view === 'side' ? L.u * 0.5 : 0), k);
+        H1.x = lerp(a1.x, S.stack.x + (S.view === 'side' ? 0 : L.u * 0.5), k); H1.y = lerp(a1.y, S.stack.y + (S.view === 'side' ? L.u * 0.5 : 0), k);
+        man.lean = 0.95 * (1 - k * 0.7);
       }, Ease.inOutCubic);
       this._removeFly(f);
       sv.dStack += w.amount; // the model catches up below and at handEnd
-
       this.sound.chip(3);
       if (g !== this._gen) return;
-      // little celebration: arms up + hop. Not awaited, so the next event (another pot, handEnd)
-      // starts while the winner is still cheering.
+      // a little celebration: arms up + hop. Not awaited, so the next event (another pot, handEnd) starts
+      // while the winner is still cheering.
       const big = w.seat === this.hero || w.amount >= this.bb * 20;
       if (big && this._fxOn) { const S2 = L.seats[w.seat]; this.fx.confetti(S2.anchor.x, S2.anchor.y - L.u * 2.4, w.seat === this.hero ? 60 : 30, 1.6, L.u * 16); this.sound.win(); }
       this._tw(600, (k) => { man.cheer = bump(k); man.hop = Math.abs(Math.sin(k * Math.PI * 2)) * (1 - k); }, Ease.linear)
         .then(() => { man.cheer = 0; man.hop = 0; });
-      await Promise.all([this._releaseHand(man, 0, 160), this._releaseHand(man, 1, 160)]);
+      await Promise.all([this._releaseHand(man, 0, 180), this._releaseHand(man, 1, 180), this._tween(man, 'lean', 0, 220)]);
     }));
     for (const f of flies) this._removeFly(f);
     await dHome;
@@ -1476,29 +1556,35 @@ export class TableRenderer {
     }, Ease.inQuad);
     if (g !== this._gen) return;
     this._clearSeat(sv);
+    this._updateScale(true); // one player fewer: the table grows (owner item C), not awaited
   }
 
   async _onSeatFill(e, g) {
     const s = e.seat;
     const p = e.player || {};
     if (!this.seats[s]) return;
-    const L = this.L, sv = this.seats[s], S = L.seats[s];
+    const sv = this.seats[s];
     this._resetHandVisuals(sv);
     this._occupy(sv, { id: p.id, name: p.name, profile: p.profile, kind: p.kind });
     sv.stack = p.stack || 0; sv.dStack = sv.stack; sv.bet = 0; sv.dBet = 0;
     sv.folded = false; sv.allIn = false; sv.busted = false; sv.hasCards = false; sv.cards = null;
+    // one player more: the seats shrink back while the newcomer walks in (owner item C)
+    this._updateScale(true);
+    const L = this.L, S0 = L.seats[s];
     const man = sv.man;
-    const dir = S.anchor.x < L.cx ? 1 : -1; // walking toward the seat
+    const dir = S0.anchor.x < L.cx ? 1 : -1; // walking toward the seat
     const startX = dir > 0 ? -L.u * 3 : L.W + L.u * 3;
     man.stand = 1;
-    man.walk = { x: startX, y: S.anchor.y, dir, phase: 0 };
+    man.walk = { x: startX, y: S0.anchor.y, dir, phase: 0 };
     sv.plateAlpha = 0;
     sv.pileAlpha = 0;
-    const dist = Math.abs(S.anchor.x - startX);
+    const dist = Math.abs(S0.anchor.x - startX);
     const dur = clamp(dist / (L.u * 7) * 1000, 700, 1500);
     this._floater(s, 'NEW PLAYER: ' + (sv.name || ''), 'action', 2.0);
     await this._tw(dur, (k) => {
-      man.walk.x = lerp(startX, S.anchor.x, k);
+      const A = this.L.seats[s].anchor; // live: the layout may still be re-scaling
+      man.walk.x = lerp(startX, A.x, k);
+      man.walk.y = A.y;
       man.walk.phase = (dist * k) / (L.u * 0.55);
       sv.plateAlpha = seg(k, 0.6, 1);
     }, Ease.outQuad);
@@ -1538,8 +1624,11 @@ export class TableRenderer {
   // Frame loop
   // =============================================================================================
 
+  /** Request a frame now (a tween started, state changed). Cancels a pending low-rate (ambient) timer. */
   _wake() {
-    if (this._destroyed || this._raf) return;
+    if (this._destroyed) return;
+    if (this._ambT) { clearTimeout(this._ambT); this._ambT = 0; }
+    if (this._raf) return;
     if (typeof requestAnimationFrame === 'undefined') return;
     this._raf = requestAnimationFrame(this._frameCb);
   }
@@ -1549,6 +1638,14 @@ export class TableRenderer {
     return false;
   }
 
+  /**
+   * Frame loop (QA-16, battery). Two rates:
+   *   - animating (tweens, flying chips/cards, floaters/particles/banners/shake, walking figures): every
+   *     display frame (60 fps);
+   *   - ambient only (the turn glow/ring, chat bubbles, idle breathing/blinks): AMBIENT_FPS (24 fps), and the
+   *     loop sleeps on a timer between those frames instead of spinning requestAnimationFrame at 60 Hz.
+   * The loop stops entirely when nothing moves and idle life is off.
+   */
   _frame(now) {
     this._raf = 0;
     if (this._destroyed) return;
@@ -1557,16 +1654,26 @@ export class TableRenderer {
     this.anim.step(now);
     this.fx.update(dt);
     for (let i = this.chats.length - 1; i >= 0; i--) { this.chats[i].age += dt; if (this.chats[i].age > this.chats[i].life) this.chats.splice(i, 1); }
-    const busy = this.anim.busy || this.fx.active || this.turn != null || this.chats.length > 0 || this.fly.length > 0;
+    const animating = this.anim.moving || this.fx.motion || this.fly.length > 0 || this._walking();
     const idle = this.opts.idle;
-    if (busy || now - this._lastDraw >= 38) {
+    // plain waits (anim.busy without motion) still need frames to step the clock, at the ambient rate
+    const ambient = this.turn != null || this.chats.length > 0 || idle || this.fx.active || this.anim.busy;
+    const gap = 1000 / AMBIENT_FPS;
+    if (animating || now - this._lastDraw >= gap - 8) {
       const dtDraw = this._lastDraw ? clamp((now - this._lastDraw) / 1000, 0, 0.1) : dt;
       for (const sv of this.seats) if (sv.man) sv.man.update(dtDraw, idle);
       this.dealer.update(dtDraw, idle);
       this._lastDraw = now;
+      this.frameStats[animating ? 'anim' : 'ambient']++;
       this._draw(now / 1000);
     }
-    if (busy || idle) this._raf = requestAnimationFrame(this._frameCb);
+    if (animating) this._raf = requestAnimationFrame(this._frameCb);
+    else if (ambient && typeof setTimeout !== 'undefined') {
+      // sleep until the next ambient frame is due, then ask for a display frame
+      // the timer fires a little early: the display frame that follows adds up to one vsync
+      const wait = Math.max(4, gap - (performance.now() - this._lastDraw) - 10);
+      this._ambT = setTimeout(() => { this._ambT = 0; if (!this._raf && !this._destroyed) this._raf = requestAnimationFrame(this._frameCb); }, wait);
+    }
   }
 
   // =============================================================================================
@@ -1587,16 +1694,37 @@ export class TableRenderer {
       ctx.fillRect(0, 0, L.W, L.H);
     }
     ctx.setTransform(dpr, 0, 0, dpr, sh.x * dpr, sh.y * dpr);
-    // background + table: one pre-rendered layer
+    // Strict layer order (owner item B), bottom to top:
+    //   1 table                       background, rail, felt (one pre-rendered layer)
+    //   2 felt objects                deck / burn / muck, board, pots, seat chip piles and bets, dealer button,
+    //                                 all-in ray bursts
+    //   3 figures                     bodies (those behind the table clipped by the rail), then all arms
+    //   4 name plates                 + the acting player's glow / thinking bar and head ring
+    //   5 amount labels               pot and bet amounts
+    //   6 face-down cards near players
+    //   7 revealed showdown cards and the hero's hole cards: never under a figure, an arm or a plate
+    //   8 hand-name labels
+    //   9 badges, floaters, banners, chat bubbles
+    //  10 things in motion            flying chips / cards, confetti and sparks
     if (this.tableLayer) ctx.drawImage(this.tableLayer, 0, 0, L.W, L.H);
 
-    // pose figures
+    // 2. felt objects
+    drawDeck(ctx, this.cardArt, L.deck.x, L.deck.y, L.smallW, 6);
+    if (this.burnN) drawBurn(ctx, this.cardArt, L.burn.x, L.burn.y, L.smallW, this.burnN);
+    if (this.muckN) drawMuck(ctx, this.cardArt, L.muck.x, L.muck.y, L.smallW, this.muckN);
+    this._drawPots(ctx);
+    this._drawBoard(ctx);
+    for (const sv of this.seats) if (sv.occ) this._drawSeatChips(ctx, sv);
+    this._drawButton(ctx);
+    this.fx.drawBursts(ctx);
+
+    // 3. figures
     for (const sv of this.seats) if (sv.occ && sv.man) sv.man.pose(L.seats[sv.seat], L.u, idleT);
     this.dealer.pose(this.dealer.seatEntry(L), L.u, idleT);
-
     // Players behind the rail. Seated: clipped by the rail line at their seat (see _drawBodyClipped).
     // Walking (bust / seat fill): clipped to everything outside the table oval, so the table hides
     // their legs as they pass behind it.
+    this._drawBodyClipped(ctx, this.dealer, L.cx, L.cy - L.ry, 0, -1);
     for (const s of L.depthOrder) {
       const sv = this.seats[s];
       if (!sv || !sv.occ || !sv.man || !L.seats[s].behind) continue;
@@ -1612,56 +1740,71 @@ export class TableRenderer {
       sv.man.drawArms(ctx);
       ctx.restore();
     }
-    this._drawBodyClipped(ctx, this.dealer, L.cx, L.cy - L.ry, 0, -1);
-
-    // felt objects
-    drawDeck(ctx, this.cardArt, L.deck.x, L.deck.y, L.smallW, 6);
-    if (this.burnN) drawBurn(ctx, this.cardArt, L.burn.x, L.burn.y, L.smallW, this.burnN);
-    if (this.muckN) drawMuck(ctx, this.cardArt, L.muck.x, L.muck.y, L.smallW, this.muckN);
-    this._drawPots(ctx);
-    this._drawBoard(ctx);
-    this._drawButton(ctx);
-    for (const sv of this.seats) {
-      if (!sv.occ) continue;
-      this._drawSeatChips(ctx, sv);
-    }
-    for (const sv of this.seats) {
-      if (!sv.occ) continue;
-      this._drawSeatCards(ctx, sv);
-    }
-
-    // bodies in front of the table
+    // arms over the felt (hands rest on the chips) for the players behind / beside the table
     for (const s of L.depthOrder) {
       const sv = this.seats[s];
-      if (!sv || !sv.occ || !sv.man) continue;
-      if (L.seats[s].behind) continue;
+      if (sv && sv.occ && sv.man && L.seats[s].behind && !sv.man.walk) sv.man.drawArms(ctx);
+    }
+    // players in front of the table edge. Seen from behind, their head and back hide their own arms (the arms
+    // reach away from the camera), so arms first, then the body (QA-15); in profile, body then arms.
+    for (const s of L.depthOrder) {
+      const sv = this.seats[s];
+      if (!sv || !sv.occ || !sv.man || L.seats[s].behind) continue;
       this._drawWinGlow(ctx, sv);
-      sv.man.drawBody(ctx);
-    }
-    // arms over the felt
-    for (const s of L.depthOrder) {
-      const sv = this.seats[s];
-      if (sv && sv.occ && sv.man && !(sv.man.walk && L.seats[s].behind)) sv.man.drawArms(ctx);
+      if (L.seats[s].view === 'back') { sv.man.drawArms(ctx); sv.man.drawBody(ctx); } else { sv.man.drawBody(ctx); sv.man.drawArms(ctx); }
     }
     this.dealer.drawArms(ctx);
 
-    // flying objects
-    this.fx.drawBursts(ctx);
-    for (const f of this.fly) this._drawFly(ctx, f);
-
-    // overlays
-    for (const sv of this.seats) this._drawSeatOverlay(ctx, sv, t);
+    // 4. name plates, turn indicator
+    for (const sv of this.seats) this._drawPlate(ctx, sv, t);
+    // 5. pot / bet amounts
     this._drawLabels(ctx);
-    this.fx.drawParticles(ctx);
-    this.fx.drawFloaters(ctx, this.pills);
+    // 6. face-down cards, 7. revealed and hero cards
+    for (const sv of this.seats) if (sv.occ) this._drawSeatCards(ctx, sv, false);
+    for (const sv of this.seats) if (sv.occ) this._drawSeatCards(ctx, sv, true);
+    // 8. hand names
+    this._handRects = [];
+    for (const sv of this.seats) if (sv.occ) this._drawHandLabel(ctx, sv);
+    // 9. badges, floaters, banners, chat
+    for (const sv of this.seats) if (sv.occ) this._drawBadge(ctx, sv);
+    this.fx.drawFloaters(ctx, this.pills, L);
     this.fx.drawBanners(ctx, this.pills, this.styles, L);
-    for (const c of this.chats) {
-      const sv = this.seats[c.seat];
-      if (!sv || !sv.man) continue;
-      const h = sv.man.sk.head;
-      const a = Math.min(1, c.age / 0.15, (c.life - c.age) / 0.3);
-      drawBubble(ctx, this.pills, this.styles.chat, c.text, h.x, h.y - sv.man.sk.headR * 1.3, a);
+    for (const c of this.chats) this._drawChat(ctx, c);
+    // 10. things in motion
+    for (const f of this.fly) this._drawFly(ctx, f);
+    this.fx.drawParticles(ctx);
+  }
+
+  /**
+   * Chat bubble (multiplayer quick chat) that never covers a name plate: above the plate for players behind
+   * the table (their plate is above the head), beside the head for side seats (toward the table centre), above
+   * the head for players seen from behind; always clamped inside the canvas.
+   */
+  _drawChat(ctx, c) {
+    const sv = this.seats[c.seat];
+    if (!sv || !sv.man) return;
+    const L = this.L, S = L.seats[c.seat];
+    const a = Math.min(1, c.age / 0.15, (c.life - c.age) / 0.3);
+    const s = this.pills.get(c.text, this.styles.chat);
+    const P = S.plate, h = sv.man.sk.head, hr = sv.man.sk.headR;
+    let x, y, tip;
+    if (S.view === 'front') { x = P.x; y = P.y - P.h / 2 - 6 - s.h / 2; tip = { x: P.x, y: P.y - P.h / 2 - 1 }; }
+    else if (S.view === 'side') {
+      const dir = S.outer.x < L.cx ? 1 : -1;
+      x = h.x + dir * (hr + 8 + s.w / 2); y = h.y - hr * 0.4; tip = { x: h.x + dir * (hr + 2), y: h.y };
+    } else { x = h.x; y = h.y - hr * 1.3 - 6 - s.h / 2; tip = { x: h.x, y: h.y - hr * 1.15 }; }
+    const pad = 3;
+    x = clamp(x, s.w / 2 + pad, L.W - s.w / 2 - pad);
+    y = clamp(y, s.h / 2 + pad, L.H - s.h / 2 - pad);
+    // never over a plate: nudge up (or down) out of any plate it touches
+    for (const O of L.seats) {
+      const r = plateRect(O.plate, 2);
+      const b = { x0: x - s.w / 2, x1: x + s.w / 2, y0: y - s.h / 2, y1: y + s.h / 2 };
+      if (!rectsOverlap(r, b)) continue;
+      const up = r.y0 - s.h / 2 - 1, down = r.y1 + s.h / 2 + 1;
+      y = up >= s.h / 2 + pad ? up : down;
     }
+    drawBubble(ctx, this.pills, this.styles.chat, c.text, x, y, a, tip);
   }
 
   /**
@@ -1729,19 +1872,61 @@ export class TableRenderer {
     return potSpots(this.L, k, this._potSpMin);
   }
 
+  /** Chips in play: the pots plus every bet still in front of a player (what the bet sheet calls the pot). */
+  _totalInPlay() {
+    let t = 0;
+    for (const pv of this.potV) t += Math.max(0, pv.amount);
+    for (const sv of this.seats) if (sv.occ) t += Math.max(0, sv.dBet);
+    return t;
+  }
+
   _drawLabels(ctx) {
     const L = this.L;
-    // pot labels
+    const taken = []; // label rects already drawn: bet labels must not cover them
+    const put = (text, st, x, y, alpha = 1) => {
+      const s = this.pills.get(text, st);
+      x = clamp(x, s.w / 2 + 2, L.W - s.w / 2 - 2);
+      this.pills.draw(ctx, text, st, x, y, 1, alpha);
+      taken.push({ x0: x - s.w / 2, x1: x + s.w / 2, y0: y - s.h / 2, y1: y + s.h / 2 });
+    };
+    // pot labels; with bets on the table a second compact line gives the total in play (QA-07: the felt said
+    // "Pot 200" while the bet sheet said "Pot 1,720"), e.g. "Pot 200" over "total 1,720"
+    // everyone's cards are drawn above the labels: labels keep off them
+    const cardRects = [];
+    for (const sv of this.seats) {
+      if (!sv.occ || !sv.cardsV.some((cv) => cv.state !== 'none')) continue;
+      for (const sl of cardSlots(L, sv.seat, sv.seat !== this.hero && sv.revealP > 0.5)) {
+        cardRects.push({ x0: sl.x - sl.w * 0.55, x1: sl.x + sl.w * 0.55, y0: sl.y - sl.w * 0.75, y1: sl.y + sl.w * 0.75 });
+      }
+    }
     const k = this.potV.length;
+    let potSum = 0, lowest = null;
     if (k) {
       const spots = this._potSpots(k);
       for (let i = 0; i < k; i++) {
         const pv = this.potV[i];
         if (pv.amount <= 0 || pv.alpha <= 0) continue;
-        this.pills.draw(ctx, this._potText(i, k, pv.amount), this.styles.pot, spots[i].x, spots[i].y + L.chipRy + L.chipTh + L.font.label * 0.95, 1, pv.alpha);
+        potSum += pv.amount;
+        const text = this._potText(i, k, pv.amount);
+        const s = this.pills.get(text, this.styles.pot);
+        let y = spots[i].y + L.chipRy + L.chipTh + L.font.label * 0.95;
+        const box = (yy) => ({ x0: spots[i].x - s.w / 2, x1: spots[i].x + s.w / 2, y0: yy - s.h / 2, y1: yy + s.h / 2 });
+        const hit = (yy) => cardRects.some((r) => rectsOverlap(r, box(yy)));
+        if (hit(y)) { const up = spots[i].y - L.chipR * 2.2 - s.h / 2; if (!hit(up) && !rectsOverlap(L.boardRect, box(up))) y = up; }
+        put(text, this.styles.pot, spots[i].x, y, pv.alpha);
+        if (!lowest || y > lowest.y || (y === lowest.y && i === 0)) lowest = { x: k > 1 && !L.potSide ? L.pot.x : spots[i].x, y };
       }
     }
-    // bet labels: beside the bet pile, on the side facing the table's centre line
+    const total = this._totalInPlay();
+    if (lowest && total > potSum) {
+      const h = this.pills.get('Pot', this.styles.pot).h;
+      put('total ' + fmtAmount(total, total >= 1e5), this.styles.potTotal, lowest.x, lowest.y + h * 0.5 + L.font.small * 0.62);
+    }
+    this._labelRects = taken.slice(); // the hand names (drawn later, on top) keep off the pot labels
+    // bet labels: beside the bet pile, on the side facing the table's centre line; if that would cover a pot
+    // label (landscape: "Pot 200" under a nearby "200"), another bet label or anyone's cards (which are drawn
+    // above the labels), the other side, then below / above the pile
+    for (const r of cardRects) taken.push(r);
     for (const sv of this.seats) {
       if (!sv.occ || sv.dBet <= 0 || sv.betHide) continue;
       const S = L.seats[sv.seat];
@@ -1749,8 +1934,17 @@ export class TableRenderer {
       const lab = this.pills.get(text, this.styles.bet);
       const sp = this._betPile(sv);
       const dir = S.hero ? -1 : S.view === 'side' ? (S.bet.x <= L.cx ? 1 : -1) : (S.bet.x < L.cx ? -1 : 1);
-      const ext = sp ? (dir > 0 ? sp.w - sp.ax : sp.ax) - 2 : L.chipR;
-      this.pills.draw(ctx, text, this.styles.bet, S.bet.x + dir * (ext + lab.w / 2 - 1), S.bet.y + L.chipRy * 0.4);
+      const extOf = (d) => (sp ? (d > 0 ? sp.w - sp.ax : sp.ax) - 2 : L.chipR);
+      const y0 = S.bet.y + L.chipRy * 0.4;
+      const cands = [
+        { x: S.bet.x + dir * (extOf(dir) + lab.w / 2 - 1), y: y0 },
+        { x: S.bet.x - dir * (extOf(-dir) + lab.w / 2 - 1), y: y0 },
+        { x: S.bet.x, y: S.bet.y + L.chipRy + lab.h / 2 + 1 },
+        { x: S.bet.x, y: S.bet.y - (sp ? sp.ay : L.chipR) - lab.h / 2 - 1 },
+      ];
+      const rectAt = (c) => ({ x0: c.x - lab.w / 2, x1: c.x + lab.w / 2, y0: c.y - lab.h / 2, y1: c.y + lab.h / 2 });
+      const pick = cands.find((c) => !taken.some((r) => rectsOverlap(r, rectAt(c)))) || cands[0];
+      put(text, this.styles.bet, pick.x, pick.y);
     }
   }
 
@@ -1808,8 +2002,11 @@ export class TableRenderer {
     if (!sv.betHide && sv.dBet > 0) this.chipArt.drawPile(ctx, this._betPile(sv), S.bet.x, S.bet.y);
   }
 
-  _drawSeatCards(ctx, sv) {
+  /** Hole cards: `top` = the revealed / hero layer (7), otherwise the face-down layer (6). */
+  _drawSeatCards(ctx, sv, top) {
     const L = this.L, s = sv.seat;
+    const isTop = s === this.hero || sv.revealP > 0.01 || sv.cardsV.some((cv) => cv.state === 'up');
+    if (isTop !== top) return;
     const a = cardSlots(L, s, false), b = cardSlots(L, s, true);
     const r = sv.revealP;
     const dim = sv.folded ? 0.5 : 1;
@@ -1837,28 +2034,21 @@ export class TableRenderer {
     }
   }
 
-  _drawSeatOverlay(ctx, sv, t) {
+  /** Layer 4: the name plate; the acting player's plate glows and shows a thinking / time bar (QA-20). */
+  _drawPlate(ctx, sv, t) {
     const L = this.L, S = L.seats[sv.seat];
     const P = S.plate;
     if (!sv.occ) {
-      this.plates.draw(ctx, P, { empty: true, name: 'Empty seat' }, L, 0.9);
+      if (!S.plateHidden) this.plates.draw(ctx, P, { empty: true, name: 'Empty seat' }, L, 0.9);
       return;
     }
-    // turn indicator
-    if (this.turn && this.turn.seat === sv.seat && sv.man) {
+    const acting = this.turn && this.turn.seat === sv.seat && sv.man;
+    if (acting) {
       const h = sv.man.sk.head;
       let frac = null;
       if (this.turn.deadline && this.turn.total) frac = (this.turn.deadline - Date.now()) / this.turn.total;
       drawTurnRing(ctx, h.x, h.y, sv.man.sk.headR, frac, t);
-      // glow without shadowBlur (expensive per frame): a wide faint stroke under a crisp one
-      const pulse = 0.6 + 0.4 * Math.sin(t * 5);
-      roundRect(ctx, P.x - P.w / 2, P.y - P.h / 2, P.w, P.h, P.h * 0.32);
-      ctx.strokeStyle = `rgba(255,215,90,${(0.25 * pulse).toFixed(3)})`;
-      ctx.lineWidth = 7;
-      ctx.stroke();
-      ctx.strokeStyle = `rgba(255,215,90,${pulse.toFixed(3)})`;
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      drawTurnPlate(ctx, P, frac, t);
     }
     let line2;
     if (sv.busted && sv.dStack <= 0) line2 = 'OUT';
@@ -1869,20 +2059,52 @@ export class TableRenderer {
     }
     const isHero = sv.seat === this.hero;
     const alpha = sv.plateAlpha * (sv.folded && !isHero ? 0.62 : 1);
-    this.plates.draw(ctx, P, { name: isHero ? (sv.name || 'You') : sv.name, line2, accent: sv.man ? sv.man.accent.main : '#888', hero: isHero }, L, alpha);
-    // all-in badge (waits until the big "ALL IN" floater for this seat has gone)
-    if (sv.allIn && !sv.busted && sv.plateAlpha > 0.5 && !this.fx.floaters.some((f) => f.seat === sv.seat && f.style === this.styles.allin)) {
-      this.pills.draw(ctx, 'ALL IN', this.styles.badge, P.x + P.w * 0.34, P.y - P.h * 0.62);
+    this.plates.draw(ctx, P, { name: isHero ? (sv.name || 'You') : sv.name, line2, accent: sv.man ? sv.man.accent.main : '#888', hero: isHero, acting: !!acting }, L, alpha);
+    if (acting) drawThinkingBar(ctx, P, this.turn.deadline && this.turn.total ? (this.turn.deadline - Date.now()) / this.turn.total : null, t, L.H - 1);
+  }
+
+  /**
+   * Layer 9: the ALL IN badge. It appears with the shove (QA-14: it used to show ~850 ms before the chips
+   * moved): hidden while the shove animation runs and while the big "ALL IN" floater is up.
+   */
+  _drawBadge(ctx, sv) {
+    const L = this.L, P = L.seats[sv.seat].plate;
+    if (sv.allIn && !sv.shoving && !sv.busted && sv.plateAlpha > 0.5 && !this.fx.floaters.some((f) => f.seat === sv.seat && f.style === this.styles.allin)) {
+      // above the plate's right end, not over the name; beside the plate when it touches the top of the canvas
+      const b = this.pills.get('ALL IN', this.styles.badge);
+      let x = P.x + P.w / 2 - b.w / 2, y = P.y - P.h / 2 - b.h / 2 + 2;
+      if (y - b.h / 2 < 1) { x = P.x + P.w / 2 + b.w / 2 - 2; y = P.y; if (x + b.w / 2 > L.W - 1) x = P.x - P.w / 2 - b.w / 2 + 2; }
+      this.pills.draw(ctx, 'ALL IN', this.styles.badge, x, y);
     }
-    // hand label
-    if (sv.handLabel && sv.hasCards !== false) {
-      const sl = cardSlots(L, sv.seat, !isHero && sv.revealP > 0.5);
-      const cx = (sl[0].x + sl[1].x) / 2;
-      const cw = sl[0].w * 1.4;
-      const above = isHero || L.seats[sv.seat].view !== 'front';
-      const y = above ? Math.min(sl[0].y, sl[1].y) - cw / 2 - L.font.small * 0.9 : Math.max(sl[0].y, sl[1].y) + cw / 2 + L.font.small * 0.7;
-      this.pills.draw(ctx, sv.handLabel, sv.handWin ? this.styles.hand : this.styles.handDim, cx, y);
+  }
+
+  /** Layer 8: the hand name next to the cards (compact text with the deciding kicker, QA-17). */
+  _drawHandLabel(ctx, sv) {
+    if (!sv.handLabel || sv.hasCards === false) return;
+    const L = this.L, isHero = sv.seat === this.hero;
+    const sl = cardSlots(L, sv.seat, !isHero && sv.revealP > 0.5);
+    const cx = (sl[0].x + sl[1].x) / 2;
+    const ch = sl[0].w * 1.4;
+    const above = isHero || L.seats[sv.seat].view !== 'front';
+    const st = sv.handWin ? this.styles.hand : this.styles.handDim;
+    const pill = this.pills.get(sv.handLabel, st);
+    const yUp = Math.min(sl[0].y, sl[1].y) - ch / 2 - pill.h / 2 + 2, yDown = Math.max(sl[0].y, sl[1].y) + ch / 2 + pill.h / 2 - 2;
+    const x = clamp(cx, pill.w / 2 + 2, L.W - pill.w / 2 - 2);
+    const rectAt = (y) => ({ x0: x - pill.w / 2, x1: x + pill.w / 2, y0: y - pill.h / 2, y1: y + pill.h / 2 });
+    // the preferred side, unless that covers the pot label, another hand name or someone else's cards
+    const avoid = (this._labelRects || []).concat(this._handRects || []);
+    for (const o of this.seats) {
+      if (!o.occ || o.seat === sv.seat || !o.cardsV.some((c) => c.state !== 'none')) continue;
+      for (const q of cardSlots(L, o.seat, o.seat !== this.hero && o.revealP > 0.5)) avoid.push({ x0: q.x - q.w * 0.5, x1: q.x + q.w * 0.5, y0: q.y - q.w * 0.7, y1: q.y + q.w * 0.7 });
     }
+    let y = above ? yUp : yDown;
+    if (avoid.some((r) => rectsOverlap(r, rectAt(y)))) {
+      const alt = above ? yDown : yUp;
+      if (!avoid.some((r) => rectsOverlap(r, rectAt(alt)))) y = alt;
+    }
+    y = clamp(y, pill.h / 2 + 2, L.H - pill.h / 2 - 2);
+    this.pills.draw(ctx, sv.handLabel, st, x, y);
+    (this._handRects || (this._handRects = [])).push(rectAt(y));
   }
 }
 
@@ -1894,6 +2116,30 @@ function roundRect(c, x, y, w, h, r) {
   c.arcTo(x, y + h, x, y, r);
   c.arcTo(x, y, x + w, y, r);
   c.closePath();
+}
+
+/**
+ * Compact hand name for the pill next to a player's cards (QA-17: pills said only "One Pair"), from the engine's
+ * description: "One Pair, Aces (Queen kicker)" -> "Pair of Aces, Q kicker", "High Card, Ace (King kicker)" ->
+ * "Ace high, K kicker", "Two Pair, Kings and Sevens (Ace kicker)" -> "Kings & Sevens", "Three of a Kind, Sixes
+ * (Nine kicker)" -> "Trip Sixes", "Full House, Kings full of Sevens" -> "Kings full of Sevens", "Four of a Kind,
+ * Nines" -> "Quad Nines". Anything else: the description (or the name).
+ */
+export function handPill(hand) {
+  if (!hand) return null;
+  const d = String(hand.description || '');
+  const RANK = { Ace: 'A', King: 'K', Queen: 'Q', Jack: 'J', Ten: 'T', Nine: '9', Eight: '8', Seven: '7', Six: '6', Five: '5', Four: '4', Three: '3', Two: '2' };
+  const kick = (s) => { const m = / \((\w+) kicker\)$/.exec(s); return m && RANK[m[1]] ? `, ${RANK[m[1]]} kicker` : ''; };
+  const strip = (s) => s.replace(/ \(\w+ kicker\)$/, '');
+  let m;
+  if ((m = /^High Card, (\w+)/.exec(d))) return `${m[1]} high${kick(d)}`;
+  if ((m = /^One Pair, (.+)$/.exec(d))) return `Pair of ${strip(m[1])}${kick(d)}`;
+  if ((m = /^Two Pair, (\w+) and (\w+)/.exec(d))) return `${m[1]} & ${m[2]}`;
+  if ((m = /^Three of a Kind, (\w+)/.exec(d))) return `Trip ${m[1]}`;
+  if ((m = /^Four of a Kind, (\w+)/.exec(d))) return `Quad ${m[1]}`;
+  if ((m = /^Full House, (.+)$/.exec(d))) return m[1];
+  if (d) return strip(d);
+  return hand.name || null;
 }
 
 function ordinal(n) {

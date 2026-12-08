@@ -178,17 +178,20 @@ export class Stickman {
     hy -= this.stand * 0.95 * b + this.hop * 0.45 * b;
     if (w) hy -= Math.abs(Math.sin(w.phase)) * 0.09 * b;
     sk.hip.x = hx; sk.hip.y = hy;
+    // A player behind the table who slumps (folded, lost a showdown) only droops a little: sinking the
+    // whole torso hid their heads behind the rail (owner item A, "some players don't have heads").
+    const slump = view === 'front' && !w ? this.slump * 0.35 : this.slump;
     // seen from behind and above, a seated torso is foreshortened; standing/walking restores it
     const torsoK = S.view === 'back' ? lerp(1.1, 1.55, w ? 1 : this.stand) : 1.55;
-    const torso = torsoK * b * (1 + breath) * (1 - 0.12 * this.slump);
+    const torso = torsoK * b * (1 + breath) * (1 - 0.12 * slump);
     const restLean = w ? 0.08 : view === 'side' ? 0.3 : 0.1;
-    const L = (restLean + this.lean * 0.95 - this.slump * 0.05) * b;
+    const L = (restLean + this.lean * 0.95 - slump * 0.05) * b;
     sk.sh.x = hx + inX * L;
-    sk.sh.y = hy - torso + inY * L * (view === 'front' ? 0.75 : 0.6) + this.slump * 0.22 * b;
+    sk.sh.y = hy - torso + inY * L * (view === 'front' ? 0.75 : 0.6) + slump * 0.22 * b;
     const lookX = this.look + this._lookT;
     const down = Math.max(this.lookDown, this._glance > 0 ? Math.sin(Math.min(1, this._glance) * Math.PI) : 0);
     sk.head.x = sk.sh.x + inX * L * 0.22 + lookX * 0.1 * b + (view === 'side' ? facing * 0.06 * b : 0);
-    sk.head.y = sk.sh.y - 0.2 * b - headR + this.slump * 0.28 * b + down * 0.1 * b + (inY > 0 ? inY * L * 0.15 : 0);
+    sk.head.y = sk.sh.y - 0.2 * b - headR + slump * 0.28 * b + down * 0.1 * b + (inY > 0 ? inY * L * 0.15 : 0);
     if (view === 'side') {
       sk.sA.x = sk.sh.x - facing * 0.1 * b; sk.sA.y = sk.sh.y + 0.12 * b;
       sk.sB.x = sk.sh.x + facing * 0.12 * b; sk.sB.y = sk.sh.y + 0.16 * b;
@@ -227,10 +230,19 @@ export class Stickman {
       const reach = Math.hypot(tx - s.x, ty - s.y);
       // seen from behind, resting arms bend more (elbows out on the rail, hands together in front)
       const slack = view === 'back' && !w ? 1.32 : 1.14;
-      const total = clamp(reach * slack, 1.45 * b, 3.2 * b);
+      const total = clamp(reach * slack, 1.45 * b, (this.maxReach || 3.2) * b);
       l1 = total * 0.5; l2 = total * 0.5;
       if (view === 'side' || w) solveArm(s.x, s.y, tx, ty, l1, l2, 0, 1, sk.arms[i]);
       else solveArm(s.x, s.y, tx, ty, l1, l2, i === 0 ? -1 : 1, view === 'back' ? 0.15 : 0.25, sk.arms[i]);
+      // Back views at rest (QA-15): the elbow lies on the rail out to the side, so the forearm runs along the
+      // rail to the hand (arms resting on the table, not raised). Blends out as the hand is used.
+      if (S.restElbow && view === 'back' && !w) {
+        const r = (1 - H.w) * (1 - this.cheer);
+        if (r > 0) {
+          const E = S.restElbow[i], A = sk.arms[i];
+          A.ex = lerp(A.ex, E.x, r); A.ey = lerp(A.ey, E.y, r);
+        }
+      }
     }
     // legs (profile only: seated on a stool, or standing / walking)
     if (view === 'side') {

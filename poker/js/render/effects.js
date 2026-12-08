@@ -85,6 +85,7 @@ export function makeStyles(L) {
   return {
     bet: mk({ size: f.small, weight: 700, fg: '#fff8e1', bg: 'rgba(8,14,10,0.78)', padX: f.small * 0.5, padY: f.small * 0.12 }),
     pot: mk({ size: f.label, weight: 800, fg: '#ffe9a6', bg: 'rgba(8,14,10,0.8)', border: 'rgba(255,220,140,0.35)', padY: f.label * 0.14 }),
+    potTotal: mk({ size: Math.max(9, Math.round(f.small * 0.92)), weight: 700, fg: '#d9eadf', bg: 'rgba(8,14,10,0.72)', padY: f.small * 0.08, padX: f.small * 0.45 }),
     action: mk({ size: f.label, weight: 800, fg: '#ffffff', bg: 'rgba(20,24,30,0.92)', border: 'rgba(255,255,255,0.25)', shadow: true, padY: f.label * 0.16 }),
     fold: mk({ size: f.label, weight: 800, fg: '#d6d6d6', bg: 'rgba(60,60,64,0.92)', shadow: true, padY: f.label * 0.16 }),
     check: mk({ size: f.label, weight: 800, fg: '#ffffff', bg: 'rgba(40,120,200,0.95)', shadow: true, padY: f.label * 0.16 }),
@@ -131,7 +132,7 @@ export class Plates {
       c.stroke();
       c.setLineDash([]);
       c.fillStyle = 'rgba(255,255,255,0.45)';
-      c.font = `600 ${L.font.small}px ${FONT}`;
+      c.font = `600 ${Math.max(9, Math.round(h * 0.42))}px ${FONT}`;
       c.textAlign = 'center';
       c.textBaseline = 'middle';
       c.fillText(info.name || 'Empty seat', w / 2, h / 2);
@@ -159,11 +160,12 @@ export class Plates {
       const fx = w / 2 + h * 0.06;
       c.textAlign = 'center';
       c.textBaseline = 'middle';
+      // fonts follow the plate height, so plates scaled up for short-handed tables (owner item C) get bigger text
       c.fillStyle = '#ffffff';
-      c.font = `700 ${L.font.name}px ${FONT}`;
+      c.font = `700 ${Math.max(10, Math.round(h * 0.47))}px ${FONT}`;
       c.fillText(ellipsize(c, info.name, w - h * 0.5), fx, h * 0.3);
       c.fillStyle = info.hero ? '#ffe08a' : '#9fe0b0';
-      c.font = `800 ${L.font.stack}px ${FONT}`;
+      c.font = `800 ${Math.max(10, Math.round(h * 0.515))}px ${FONT}`;
       c.fillText(ellipsize(c, info.line2, w - h * 0.4), fx, h * 0.71);
     }
     s = { canvas: cv, w: w + pad * 2, h: h + pad * 2 };
@@ -208,6 +210,18 @@ export class Effects {
   get active() {
     return this.floaters.length > 0 || this.banners.length > 0 || this.bursts.length > 0 || this.shakeT > 0 || this._anyParts();
   }
+
+  /**
+   * True while something MOVES (needs full-rate frames, QA-16): a floater popping/rising, a banner popping
+   * in, ray bursts, particles, screen shake. Held floaters/banners and their fade-outs render fine at the
+   * ambient rate.
+   */
+  get motion() {
+    if (this.bursts.length > 0 || this.shakeT > 0 || this._anyParts()) return true;
+    for (const f of this.floaters) if (f.age < 0.25) return true; // the pop; the slow rise is fine at 24 fps
+    for (const b of this.banners) if (b.age < 0.35) return true;
+    return false;
+  }
   _anyParts() { for (const p of this.parts) if (p.on) return true; return false; }
 
   clear() {
@@ -220,7 +234,9 @@ export class Effects {
 
   /** Floating label (e.g. "RAISE 1,200") that pops, holds and fades. */
   floater(text, style, x, y, opts = {}) {
-    this.floaters.push({ text, style, x, y, age: 0, life: opts.life || 1.6, rise: opts.rise != null ? opts.rise : 10, seat: opts.seat });
+    // opts.below: for a seat floater, y is the plate's top edge and `below` its bottom edge; the pill sits above
+    // the plate (never over the name) or, with no room above, below it
+    this.floaters.push({ text, style, x, y, below: opts.below, age: 0, life: opts.life || 1.6, rise: opts.rise != null ? opts.rise : 10, seat: opts.seat });
     if (opts.seat != null) {
       // one live floater per seat: drop older ones
       for (let i = this.floaters.length - 2; i >= 0; i--) if (this.floaters[i].seat === opts.seat) this.floaters.splice(i, 1);
@@ -354,12 +370,29 @@ export class Effects {
     ctx.globalAlpha = 1;
   }
 
-  drawFloaters(ctx, pills) {
+  /**
+   * Floaters (QA-09): a seat floater sits just ABOVE its plate (it used to be centred on the plate's top edge,
+   * covering the name), flips below the plate when there is no room above, and every floater is clamped inside
+   * the canvas with a few pixels of padding ("RAISE TO 920" at x = 0, "Dae-ho out · 88th" cut at the edge).
+   */
+  drawFloaters(ctx, pills, L = null) {
+    const pad = 3;
     for (const f of this.floaters) {
       const p = f.age / f.life;
       const pop = f.age < 0.18 ? 0.6 + 0.4 * easeOutBack(f.age / 0.18) : 1;
       const a = f.age < 0.1 ? f.age / 0.1 : p > 0.75 ? (1 - p) / 0.25 : 1;
-      pills.draw(ctx, f.text, f.style, f.x, f.y - f.rise * Math.min(1, p * 1.5), pop, a);
+      const rise = f.rise * Math.min(1, p * 1.5);
+      const s = pills.get(f.text, f.style);
+      let x = f.x, y;
+      if (f.below != null) {
+        y = f.y - s.h / 2 - 1 - rise;
+        if (y - s.h / 2 < pad) y = f.below + s.h / 2 + 1 + rise * 0.5;
+      } else y = f.y - rise;
+      if (L) {
+        x = Math.min(Math.max(x, s.w / 2 + pad), L.W - s.w / 2 - pad);
+        y = Math.min(Math.max(y, s.h / 2 + pad), L.H - s.h / 2 - pad);
+      }
+      pills.draw(ctx, f.text, f.style, x, y, pop, a);
     }
   }
 
@@ -423,18 +456,72 @@ export function drawTurnRing(ctx, x, y, r, frac, t) {
   }
 }
 
-/** Speech bubble with a tail pointing at (x, y). */
-export function drawBubble(ctx, pills, style, text, x, y, alpha) {
+/**
+ * Acting player's plate, under the plate (QA-20: "obvious who is acting" on a phone): a pulsing gold halo a few
+ * pixels around the plate.
+ */
+export function drawTurnPlate(ctx, P, frac, t) {
+  const pulse = 0.5 + 0.5 * Math.sin(t * 6);
+  const g = 3 + 3 * pulse;
+  rr(ctx, P.x - P.w / 2 - g, P.y - P.h / 2 - g, P.w + 2 * g, P.h + 2 * g, P.h * 0.32 + g);
+  ctx.fillStyle = `rgba(255,205,70,${(0.28 + 0.32 * pulse).toFixed(3)})`;
+  ctx.fill();
+}
+
+/**
+ * Acting player's plate, over the plate: a crisp gold border and a bar under the plate. With a deadline the bar
+ * shows the time left (green -> red); without one it is a "thinking" bar whose bright segment sweeps across.
+ */
+export function drawThinkingBar(ctx, P, frac, t, maxY = Infinity) {
+  const pulse = 0.5 + 0.5 * Math.sin(t * 6);
+  rr(ctx, P.x - P.w / 2 - 0.5, P.y - P.h / 2 - 0.5, P.w + 1, P.h + 1, P.h * 0.32);
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = `rgba(255,215,90,${(0.75 + 0.25 * pulse).toFixed(3)})`;
+  ctx.stroke();
+  const bw = P.w * 0.84, bh = Math.max(3, P.h * 0.12);
+  const x0 = P.x - bw / 2;
+  let y0 = P.y + P.h / 2 + 2;
+  if (y0 + bh > maxY) y0 = P.y - P.h / 2 - bh - 2; // no room under the plate (the hero's, at the bottom): above
+  rr(ctx, x0, y0, bw, bh, bh / 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fill();
+  if (frac != null) {
+    const f = Math.max(0, Math.min(1, frac));
+    rr(ctx, x0, y0, Math.max(bh, bw * f), bh, bh / 2);
+    ctx.fillStyle = `hsl(${Math.round(f * 120)} 85% 52%)`;
+    ctx.fill();
+  } else {
+    const seg = bw * 0.32;
+    const k = 0.5 - 0.5 * Math.cos(t * 2.6); // smooth back-and-forth sweep
+    rr(ctx, x0 + (bw - seg) * k, y0, seg, bh, bh / 2);
+    ctx.fillStyle = '#ffd75a';
+    ctx.fill();
+  }
+}
+
+/**
+ * Speech bubble. With `tip` the bubble is centred at (x, y) and its tail points at tip {x, y} (the renderer
+ * places it off the name plates and inside the canvas); without it (legacy) the tail points at (x, y) and the
+ * bubble sits above.
+ */
+export function drawBubble(ctx, pills, style, text, x, y, alpha, tip = null) {
   const s = pills.get(text, style);
   ctx.globalAlpha = alpha;
-  const bx = x - s.w / 2, by = y - s.h - 6;
-  ctx.drawImage(s.canvas, bx, by, s.w, s.h);
+  let bx, by, tx, ty;
+  if (tip) { bx = x - s.w / 2; by = y - s.h / 2; tx = tip.x; ty = tip.y; } else { bx = x - s.w / 2; by = y - s.h - 6; tx = x; ty = y; }
+  // tail from the bubble edge nearest the tip
+  const cx = clamp01(tx, bx + 8, bx + s.w - 8), cy = clamp01(ty, by + 6, by + s.h - 6);
+  const dx = tx - cx, dy = ty - cy, d = Math.hypot(dx, dy) || 1;
+  const px = (-dy / d) * 5, py = (dx / d) * 5;
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.moveTo(x - 5, by + s.h - 5);
-  ctx.lineTo(x + 5, by + s.h - 5);
-  ctx.lineTo(x, y);
+  ctx.moveTo(cx + px, cy + py);
+  ctx.lineTo(cx - px, cy - py);
+  ctx.lineTo(tx, ty);
   ctx.closePath();
   ctx.fill();
+  ctx.drawImage(s.canvas, bx, by, s.w, s.h);
   ctx.globalAlpha = 1;
 }
+
+function clamp01(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }

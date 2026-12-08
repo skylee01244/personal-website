@@ -151,21 +151,28 @@ function nib(score, k) {
   return (score >> (4 * (5 - k))) & 15;
 }
 
-/** Human-readable name/description of a score (no cards needed). */
+/**
+ * Human-readable name/description of a score (no cards needed). `name` is the category (unchanged API);
+ * `description` adds the deciding ranks, including the top kicker for the categories that have kickers
+ * (change 0010, QA-17): "One Pair, Aces (Queen kicker)", "High Card, Ace (King kicker)",
+ * "Two Pair, Kings and Sevens (Ace kicker)", "Three of a Kind, Sixes (Nine kicker)",
+ * "Four of a Kind, Nines (King kicker)".
+ */
 export function describeScore(score) {
   const cat = categoryOf(score);
   const r1 = nib(score, 1), r2 = nib(score, 2);
+  const kicker = (k) => ` (${RANK_NAMES[nib(score, k)]} kicker)`;
   let name = CATEGORY_NAMES[cat];
   let description;
   switch (cat) {
-    case HIGH_CARD: description = `High Card, ${RANK_NAMES[r1]}`; break;
-    case ONE_PAIR: description = `One Pair, ${RANK_PLURALS[r1]}`; break;
-    case TWO_PAIR: description = `Two Pair, ${RANK_PLURALS[r1]} and ${RANK_PLURALS[r2]}`; break;
-    case THREE_OF_A_KIND: description = `Three of a Kind, ${RANK_PLURALS[r1]}`; break;
+    case HIGH_CARD: description = `High Card, ${RANK_NAMES[r1]}${kicker(2)}`; break;
+    case ONE_PAIR: description = `One Pair, ${RANK_PLURALS[r1]}${kicker(2)}`; break;
+    case TWO_PAIR: description = `Two Pair, ${RANK_PLURALS[r1]} and ${RANK_PLURALS[r2]}${kicker(3)}`; break;
+    case THREE_OF_A_KIND: description = `Three of a Kind, ${RANK_PLURALS[r1]}${kicker(2)}`; break;
     case STRAIGHT: description = `Straight, ${RANK_NAMES[r1]} High`; break;
     case FLUSH: description = `Flush, ${RANK_NAMES[r1]} High`; break;
     case FULL_HOUSE: description = `Full House, ${RANK_PLURALS[r1]} full of ${RANK_PLURALS[r2]}`; break;
-    case FOUR_OF_A_KIND: description = `Four of a Kind, ${RANK_PLURALS[r1]}`; break;
+    case FOUR_OF_A_KIND: description = `Four of a Kind, ${RANK_PLURALS[r1]}${kicker(2)}`; break;
     case STRAIGHT_FLUSH:
       if (r1 === 12) { name = 'Royal Flush'; description = 'Royal Flush'; }
       else description = `Straight Flush, ${RANK_NAMES[r1]} High`;

@@ -15,6 +15,7 @@
 // so pot odds are right when an opponent has me covered.
 
 import { idxOf, classOfIdx } from './ranges.js';
+import { chipUnitFor } from '../config/structures.js';
 
 const AGG = new Set(['bet', 'raise', 'allin']);
 const STREETS = ['preflop', 'flop', 'turn', 'river'];
@@ -162,6 +163,8 @@ export function buildContext(view) {
 
   return {
     view, legal, seat, me, bb, sb: sbAmt, ante, anteType, anteTotal, street, streetNo,
+    // smallest chip in play: every bet/raise is a multiple of it, except all-ins (QA-02)
+    chipUnit: chipUnitFor({ sb: sbAmt, bb, ante }),
     hole, board, cls, holeCards: view.holeCards,
     players, bySeat, inHand, nDealt, live, opps, oppsActive, nOpps: opps.length,
     order, pos, myPos, hu, postOrder, activePost, ip,

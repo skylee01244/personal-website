@@ -47,6 +47,57 @@ export function posPhrase(label) {
   }
 }
 
+/**
+ * The reason for a call or a fold facing a bet, built from what the decision actually compared (QA-04):
+ *   call iff equity x R >= need, i.e. raw equity >= need / R
+ * where need = pot odds + the strategy's extra points (needWhy: position, players behind, ICM, implied /
+ * reverse implied odds, the profile's margin) and R the preflop realisation factor. The printed numbers can
+ * never contradict the action: a fold never shows "need X%, you have more than X%" without naming the reason
+ * the price alone is not enough, and a call never shows less equity than it needs without the reason.
+ */
+export function priceReason(ctx, d, action) {
+  const odds = `Getting ${(ctx.cappedPot / ctx.toCall).toFixed(1)}:1`;
+  const po = ctx.potOdds;
+  const eq = d.equity;
+  const R = d.R > 0 ? d.R : 1;
+  const parts = d.needWhy || [];
+  const need = typeof d.need === 'number' ? d.need : po;
+  const reqRaw = Number.isFinite(need) ? Math.min(0.99, need / R) : Infinity; // raw equity this spot needs
+  const hand = d.hand ? ` (${d.hand})` : '';
+  const vs = `vs their estimated range${hand}`;
+  const P = (x) => Math.round(x * 100);
+  const isFold = action.type === 'fold';
+  const pushfold = parts.find((x) => x.k === 'pushfold');
+  if (isFold && pushfold) return `${odds}, but ${pushfold.label}, and ${className(ctx.cls)} is not strong enough to re-shove -> fold`;
+  // what pushes the requirement up (for folds) or down (for calls), largest first, in raw-equity points
+  const drivers = [];
+  if (R < 0.985 && Number.isFinite(need)) {
+    drivers.push({ add: need / R - need, label: d.ip === false || d.ip === undefined
+      ? `out of position you only realise ~${P(R)}% of your equity`
+      : `this hand only realises ~${P(R)}% of its equity after the flop` });
+  }
+  for (const x of parts) drivers.push({ add: x.add / R, label: x.label });
+  const ups = drivers.filter((x) => x.add > 0.004).sort((a, b) => b.add - a.add);
+  const downs = drivers.filter((x) => x.add < -0.004).sort((a, b) => a.add - b.add);
+  const joinTop = (list) => list.slice(0, 2).map((x) => x.label).join(' and ');
+  const marginal = Math.abs(eq - reqRaw) < 0.03 || P(eq) === P(reqRaw);
+  if (isFold) {
+    if (P(eq) < P(po)) return `${odds}, need ${P(po)}% equity; you have ~${P(eq)}% ${vs} -> fold${marginal ? '. Close: folding is fine' : ''}`;
+    // the raw price would be enough: say what makes it a fold
+    const why = ups.length ? joinTop(ups) : 'the margin for error is too thin';
+    return `${odds}: the price alone needs ${P(po)}% and you have ~${P(eq)}% ${vs}, but ${why}, so you need ~${Math.max(P(eq) + 1, P(reqRaw))}% -> fold${marginal ? '. Marginal: folding is fine' : ''}`;
+  }
+  // calls
+  if (d.lockNoFold) return `${odds}: ${d.hand || 'your hand'} is too strong to fold on the river (the nuts or the nut flush) -> call`;
+  if (P(eq) >= P(reqRaw)) {
+    if (Math.abs(P(reqRaw) - P(po)) <= 1) return `${odds}, need ${P(po)}% equity; you have ~${P(eq)}% ${vs} -> call${marginal ? '. Close: calling is fine' : ''}`;
+    if (P(reqRaw) > P(po)) return `${odds}: you need ~${P(reqRaw)}% here (${joinTop(ups) || 'a small edge'}) and you have ~${P(eq)}% ${vs} -> call${marginal ? '. Close: calling is fine' : ''}`;
+    return `${odds}: the price needs ${P(po)}%, but ${joinTop(downs) || 'the odds are good'}, so ~${P(reqRaw)}% is enough; you have ~${P(eq)}% ${vs} -> call`;
+  }
+  // a call with less than the requirement: only premium pairs / locks get here
+  return `${odds}, need ~${P(reqRaw)}%; you have ~${P(eq)}% ${vs}, but ${d.why && /never fold/i.test(d.why) ? 'AA and KK never fold preflop' : 'this hand is too strong to fold here'} -> call`;
+}
+
 function verb(a) {
   switch (a.type) {
     case 'fold': return 'fold';
@@ -82,7 +133,7 @@ export function adviseHero(view, opts = {}) {
     return { action, reason: 'Coach unavailable for this spot.' };
   }
   const ctx = d.ctx;
-  const action = sanitize(d, legal);
+  const action = sanitize(d, legal, ctx.chipUnit);
   const out = {
     action,
     reason: '',
@@ -122,12 +173,13 @@ export function adviseHero(view, opts = {}) {
     const inRange = action.type === 'allin';
     parts.push(`${Math.round(ctx.effBB)} BB ${posPhrase(ctx.myPos.label)}: the ${ctx.pre.nRaises ? 're-shove' : 'shove'} range ${inRange ? 'includes' : 'does not include'} ${className(ctx.cls)}`);
   } else if (ctx.toCall > 0 && typeof d.equity === 'number' && (action.type === 'call' || action.type === 'fold')) {
-    const odds = (ctx.cappedPot / ctx.toCall).toFixed(1);
-    parts.push(`Getting ${odds}:1, need ${pct(ctx.potOdds)} equity; you have ~${pct(d.equity)} vs their estimated range${d.hand ? ` (${d.hand})` : ''} -> ${verb(action)}`);
+    parts.push(priceReason(ctx, d, action));
   } else {
     parts.push(why || `Recommended: ${verb(action)}`);
   }
-  if (d.icm && d.icm > 0.01) parts.push(`ICM adds ~${pct(d.icm)} to the equity a call needs`);
+  if (d.icm && d.icm > 0.01 && !(d.needWhy || []).some((x) => x.k === 'icm' && parts[0] && parts[0].includes('ICM adds'))) {
+    parts.push(`ICM adds ~${pct(d.icm)} to the equity a call needs`);
+  }
   if (pressure) parts.push(`(${pressure})`);
   if (ctx.mRatio < 6 && ctx.street === 'preflop') parts.push(`M = ${out.mRatio}: push/fold territory`);
   out.reason = parts.join('. ').replace(/\.\s*\(/g, ' (');

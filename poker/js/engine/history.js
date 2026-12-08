@@ -8,6 +8,13 @@
 // Seats are printed 1-based ("Seat 1".."Seat 9") like real hand histories; the engine's
 // seat indices are 0-based.
 
+// Show-down order (change 0010, QA-17): like PokerStars, the runout streets come first and the
+// "*** SHOW DOWN ***" block (every 'reveal' / 'muck', in engine order) is printed just before the first
+// pot is collected, even though the engine tables all-in hands BEFORE the runout. A hand tabled before
+// the runout is described with its FINAL five cards (hole cards + the whole board), with the kicker.
+
+import { evaluate } from './evaluator.js';
+
 const STREET_TITLES = { flop: 'FLOP', turn: 'TURN', river: 'RIVER' };
 
 function cardsStr(cards) {
@@ -39,9 +46,25 @@ export function formatHandHistory(hh, opts = {}) {
   const won = {};         // seat -> amount
   let streetName = 'preflop';
   let currentBet = lvl.bb;
-  let showdownHeader = false;
   let finalPots = [];
   const seen = new Set(); // seats whose hole cards the reader knows
+  const showLines = [];   // SHOW DOWN block, printed after the runout (before the first award)
+  let showdownFlushed = false;
+  const finalHand = (cards, hand) => {
+    const board = hh.board || [];
+    if (!cards || cards.length !== 2 || board.length < 3) return hand;
+    try {
+      const e = evaluate([...cards, ...board]);
+      return { name: e.name, description: e.description, best5: e.best5 };
+    } catch { return hand; }
+  };
+  const flushShowdown = () => {
+    if (showdownFlushed) return;
+    showdownFlushed = true;
+    if (!showLines.length) return;
+    lines.push('*** SHOW DOWN ***');
+    for (const l of showLines) lines.push(l);
+  };
 
   for (const ev of hh.events) {
     switch (ev.t) {
@@ -94,19 +117,19 @@ export function formatHandHistory(hh, opts = {}) {
         break;
       }
       case 'reveal': {
-        if (!showdownHeader) { lines.push('*** SHOW DOWN ***'); showdownHeader = true; }
-        const desc = ev.hand ? ` (${ev.hand.description})` : '';
-        lines.push(`${nm(ev.seat)}: shows ${cardsStr(ev.cards)}${desc}`);
-        shown[ev.seat] = { cards: ev.cards, hand: ev.hand };
+        const hand = ev.reason === 'allin' ? finalHand(ev.cards, ev.hand) : ev.hand;
+        const desc = hand ? ` (${hand.description})` : '';
+        showLines.push(`${nm(ev.seat)}: shows ${cardsStr(ev.cards)}${desc}`);
+        shown[ev.seat] = { cards: ev.cards, hand };
         seen.add(ev.seat);
         break;
       }
       case 'muck':
-        if (!showdownHeader) { lines.push('*** SHOW DOWN ***'); showdownHeader = true; }
-        lines.push(`${nm(ev.seat)}: mucks hand`);
+        showLines.push(`${nm(ev.seat)}: mucks hand`);
         mucked[ev.seat] = true;
         break;
       case 'award': {
+        flushShowdown();
         const potName = finalPots.length <= 1 ? 'pot' : ev.potIndex === 0 ? 'main pot' : `side pot-${ev.potIndex}`;
         for (const w of ev.winners) {
           lines.push(`${nm(w.seat)} collected ${w.amount} from ${potName}`);
@@ -116,6 +139,7 @@ export function formatHandHistory(hh, opts = {}) {
         break;
       }
       case 'handEnd': {
+        flushShowdown();
         lines.push('*** SUMMARY ***');
         const total = finalPots.reduce((a, p) => a + p.amount, 0);
         let potLine = `Total pot ${total}`;

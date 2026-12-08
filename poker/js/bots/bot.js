@@ -18,11 +18,23 @@ import { postflopDecide } from './postflop.js';
 import { OpponentModel } from './opponents.js';
 import { classId, classOfCards, inTopProb } from './ranges.js';
 import { clamp } from './util.js';
+import { chipUnitFor, snapRaiseTo, roundToChip } from '../config/structures.js';
 
 const AA = classId(12, 12, false), KK = classId(11, 11, false);
 
-/** Coerce any action into a legal one for `legal` (the final safety net). */
-export function sanitize(a, legal) {
+/** Smallest chip in play for a BotView (see config/structures.js chipUnitFor). */
+export function viewChipUnit(view) {
+  if (!view) return 1;
+  const bb = view.bigBlind || (view.legal && view.legal.bigBlind) || 0;
+  return chipUnitFor({ sb: view.smallBlind || 0, bb, ante: view.ante || 0 });
+}
+
+/**
+ * Coerce any action into a legal one for `legal` (the final safety net). With `unit` (the smallest chip
+ * in play) a bet/raise is also snapped to the chip grid: a multiple of `unit`, at least minRaiseTo, or the
+ * all-in (QA-02: live bets are whole chips; only all-ins can be odd amounts).
+ */
+export function sanitize(a, legal, unit = 0) {
   if (!legal) return { type: 'fold' };
   const canAgg = legal.canBet || legal.canRaise;
   const t = a && a.type;
@@ -37,6 +49,7 @@ export function sanitize(a, legal) {
     let amt = Math.round(Number(a.amount));
     if (!Number.isFinite(amt)) amt = legal.minRaiseTo;
     amt = clamp(amt, legal.minRaiseTo, legal.maxRaiseTo);
+    if (unit > 1) amt = snapRaiseTo(amt, legal, unit);
     if (amt >= legal.maxRaiseTo) return { type: 'allin' };
     if (amt <= legal.currentBet) return legal.canCall ? { type: 'call' } : { type: 'check' };
     return { type: legal.currentBet > 0 ? 'raise' : 'bet', amount: amt };
@@ -83,16 +96,18 @@ function applyMistake(d, ctx, B) {
     case 'call':
       if (preflopPremium) return d;
       if (B.rng.chance(0.5) && ctx.toCall <= ctx.pot * 0.6) return { ...d, type: 'fold', why: `${d.why} [mistake: weak fold]`, mistake: true };
-      if (ctx.canRaise) return { type: 'raise', amount: ctx.minRaiseTo, why: `${d.why} [mistake: odd min-raise]`, mistake: true };
+      if (ctx.canRaise) return { type: 'raise', amount: snapRaiseTo(ctx.minRaiseTo, ctx, ctx.chipUnit, 'up'), why: `${d.why} [mistake: odd min-raise]`, mistake: true };
       return d;
     case 'check':
       if (ctx.canRaise && ctx.street !== 'preflop') {
-        return { type: 'bet', amount: Math.max(ctx.minRaiseTo, Math.round(ctx.pot * (0.3 + 0.5 * B.rng.next()))), why: '[mistake: random stab]', mistake: true };
+        const stab = roundToChip(ctx.pot * (0.3 + 0.5 * B.rng.next()), ctx.chipUnit);
+        return { type: 'bet', amount: snapRaiseTo(Math.max(ctx.minRaiseTo, stab), ctx, ctx.chipUnit), why: '[mistake: random stab]', mistake: true };
       }
       return d;
     case 'bet':
     case 'raise':
-      return { ...d, amount: Math.round(d.amount * (0.6 + B.rng.next())), why: `${d.why} [mistake: odd sizing]`, mistake: true };
+      // a badly judged size is still a size you can make with chips
+      return { ...d, amount: snapRaiseTo(d.amount * (0.6 + B.rng.next()), ctx, ctx.chipUnit), why: `${d.why} [mistake: odd sizing]`, mistake: true };
     default:
       return d;
   }
@@ -152,7 +167,7 @@ export function createBot(profile = 'tag', rng, opts = {}) {
       try {
         const d = decideDetailed(view, B);
         this.lastDecision = { type: d.type, amount: d.amount, why: d.why, equity: d.equity };
-        return sanitize(d, view.legal);
+        return sanitize(d, view.legal, d.ctx ? d.ctx.chipUnit : viewChipUnit(view));
       } catch (err) {
         if (strict) throw err;
         return safe(view);
@@ -163,7 +178,7 @@ export function createBot(profile = 'tag', rng, opts = {}) {
     explain(view) {
       const d = decideDetailed(view, B);
       const { ctx, ...rest } = d;
-      return { ...rest, action: sanitize(d, view.legal) };
+      return { ...rest, action: sanitize(d, view.legal, ctx ? ctx.chipUnit : viewChipUnit(view)) };
     },
 
     thinkTimeMs(view) {

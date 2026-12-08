@@ -12,6 +12,8 @@ export class Dealer extends Stickman {
     this.hair = '#2b1d15';
     this.hat = 'visor';
     this.shades = false;
+    // a little more reach than the players: the dealer gathers the pot in front of him and pushes it (QA-13)
+    this.maxReach = 4.2;
   }
 
   /** A seat-like layout entry for the dealer (used by pose()). */

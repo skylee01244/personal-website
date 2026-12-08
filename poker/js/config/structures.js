@@ -5,8 +5,9 @@
 // object and explained in `notes`. When the official structure sheet appears, update the
 // ladder/level lengths here and flip the flags.
 //
-// Pure data + one helper (levelsFor). Imported by the engine (TournamentDirector) and by
-// the UI shell for preset metadata.
+// Pure data + small helpers: levelsFor, and the chip-unit API (chipUnitFor, chipUnitForLevel,
+// snapRaiseTo, roundToChip, raceOffStack, colorUpSchedule). Imported by the engine
+// (TournamentDirector, field), the bots, the renderer and the UI shell for preset metadata.
 
 /**
  * Shared estimated ladder for the 30k and 40k presets (big-blind ante = BB).
@@ -22,44 +23,185 @@ export const BLIND_LADDER = [
   { sb: 300, bb: 600, ante: 600 },               // 5
   { sb: 400, bb: 800, ante: 800 },               // 6
   { sb: 500, bb: 1000, ante: 1000 },             // 7
-  { sb: 600, bb: 1200, ante: 1200 },             // 8   -- break (colour-up T100)
+  { sb: 600, bb: 1200, ante: 1200 },             // 8   -- break (T100 stays: L9 is 800/1,600)
   { sb: 800, bb: 1600, ante: 1600 },             // 9
   { sb: 1000, bb: 2000, ante: 2000 },            // 10
   { sb: 1200, bb: 2400, ante: 2400 },            // 11
-  { sb: 1500, bb: 3000, ante: 3000 },            // 12  -- break
+  { sb: 1500, bb: 3000, ante: 3000 },            // 12  -- break (colour-up T100: later blinds are multiples of 500)
   { sb: 2000, bb: 4000, ante: 4000 },            // 13
   { sb: 2500, bb: 5000, ante: 5000 },            // 14
   { sb: 3000, bb: 6000, ante: 6000 },            // 15
-  { sb: 4000, bb: 8000, ante: 8000 },            // 16  -- break (colour-up T500, estimated)
+  { sb: 4000, bb: 8000, ante: 8000 },            // 16  -- break (colour-up T500: later blinds are multiples of 1,000)
   { sb: 5000, bb: 10000, ante: 10000 },          // 17
   { sb: 6000, bb: 12000, ante: 12000 },          // 18
   { sb: 8000, bb: 16000, ante: 16000 },          // 19
-  { sb: 10000, bb: 20000, ante: 20000 },         // 20  -- break (colour-up T1000, estimated)
+  { sb: 10000, bb: 20000, ante: 20000 },         // 20  -- break (colour-up T1000: later blinds are multiples of 5,000)
   { sb: 15000, bb: 30000, ante: 30000 },         // 21
   { sb: 20000, bb: 40000, ante: 40000 },         // 22
   { sb: 25000, bb: 50000, ante: 50000 },         // 23
-  { sb: 30000, bb: 60000, ante: 60000 },         // 24  -- break (colour-up T5000, estimated)
+  { sb: 30000, bb: 60000, ante: 60000 },         // 24  -- break (T5000 stays: L25 is 40,000/80,000)
   { sb: 40000, bb: 80000, ante: 80000 },         // 25
   { sb: 50000, bb: 100000, ante: 100000 },       // 26
   { sb: 60000, bb: 120000, ante: 120000 },       // 27
-  { sb: 80000, bb: 160000, ante: 160000 },       // 28  -- break
+  { sb: 80000, bb: 160000, ante: 160000 },       // 28  -- break (colour-up T5000: later blinds are multiples of 25,000)
   { sb: 100000, bb: 200000, ante: 200000 },      // 29
   { sb: 150000, bb: 300000, ante: 300000 },      // 30
   // ---- extension past the published estimate (x1.5 - x1.67 per level) ----
   { sb: 250000, bb: 500000, ante: 500000 },      // 31
-  { sb: 400000, bb: 800000, ante: 800000 },      // 32  -- break
+  { sb: 400000, bb: 800000, ante: 800000 },      // 32  -- break (colour-up T25000)
   { sb: 600000, bb: 1200000, ante: 1200000 },    // 33
   { sb: 1000000, bb: 2000000, ante: 2000000 },   // 34
   { sb: 1500000, bb: 3000000, ante: 3000000 },   // 35
-  { sb: 2500000, bb: 5000000, ante: 5000000 },   // 36  -- break
+  { sb: 2500000, bb: 5000000, ante: 5000000 },   // 36  -- break (colour-up T100000)
   { sb: 4000000, bb: 8000000, ante: 8000000 },   // 37
   { sb: 6000000, bb: 12000000, ante: 12000000 }, // 38
   { sb: 10000000, bb: 20000000, ante: 20000000 },// 39
   { sb: 15000000, bb: 30000000, ante: 30000000 },// 40
 ];
 
-/** Chip denomination coloured up at the break after the given level (informational only). */
-export const COLOR_UPS = { 8: 100, 16: 500, 20: 1000, 24: 5000 };
+// ---------------------------------------------------------------------------------------------
+// Chips in play: denominations, colour-ups and the chip unit (single source of truth)
+// ---------------------------------------------------------------------------------------------
+// Live tournaments bet in multiples of the smallest chip on the table. A small chip is coloured up
+// (raced off) at a break only when it is no longer needed: every LATER blind and ante must be a
+// multiple of the next denomination. On the shared ladder that gives:
+//   L1-L12   100/200 .. 1,500/3,000         unit 100   (L9 800/1,600 and L11 1,200/2,400 need T100)
+//   break after L12: colour-up T100   ->  L13-L16 (2,000/4,000 .. 4,000/8,000)        unit 500
+//   break after L16: colour-up T500   ->  L17-L20 (5,000/10,000 .. 10,000/20,000)     unit 1,000
+//   break after L20: colour-up T1000  ->  L21-L28 (15,000/30,000 .. 80,000/160,000)   unit 5,000
+//   (nothing after L24: L25 is 40,000/80,000, not a multiple of 25,000)
+//   break after L28: colour-up T5000  ->  L29-L32 unit 25,000
+//   break after L32: colour-up T25000 ->  L33-L36 unit 100,000
+//   break after L36: colour-up T100000 -> L37+    unit 500,000
+// The schedule is DERIVED from BLIND_LADDER (colorUpSchedule), so it stays consistent when the official
+// structure sheet changes the ladder. Users: the bots round every bet/raise to chipUnitFor(level) (except
+// true all-ins), the field draws refill stacks in whole units, the renderer's smallest chip follows it,
+// and the action sanitiser / bet slider should snap with snapRaiseTo (see change/0010).
+
+/** Chip denominations of the live set (smallest first). js/render/chips.js DENOMS draws the same set. */
+export const CHIP_DENOMS = Object.freeze([100, 500, 1000, 5000, 25000, 100000, 500000, 1000000]);
+
+// Finer and bigger chips, only for blinds that are not on the ladder (tests, custom structures: 25/50, 5/10).
+const ALL_DENOMS = Object.freeze([1, 5, 25, ...CHIP_DENOMS, 5000000, 25000000]);
+
+const blindsOf = (l) => [l.sb, l.bb, l.ante].filter((x) => Number(x) > 0);
+const allMultiples = (levels, d) => levels.every((l) => blindsOf(l).every((x) => x % d === 0));
+
+/**
+ * Colour-up schedule for a ladder with a break after every `every` levels: { [afterLevel]: chipRemoved }.
+ * The starting chip is the largest denomination that divides every blind/ante of the whole ladder (chips
+ * are only ever removed, never added). At the break after level L the smallest chip goes when every
+ * blind/ante of the levels after L is a multiple of the next denomination (one denomination per break).
+ */
+export function colorUpSchedule(ladder = BLIND_LADDER, every = 4, denoms = CHIP_DENOMS) {
+  const out = {};
+  if (!ladder.length || !(every > 0)) return out;
+  let di = -1;
+  for (let i = 0; i < denoms.length; i++) if (allMultiples(ladder, denoms[i])) di = i;
+  if (di < 0) return out; // the ladder needs chips finer than the live set: no colour-ups
+  for (let L = every; L < ladder.length; L += every) {
+    if (di + 1 >= denoms.length) break;
+    if (allMultiples(ladder.slice(L), denoms[di + 1])) { out[L] = denoms[di]; di++; }
+  }
+  return out;
+}
+
+/**
+ * Chip coloured up (raced off) at the break after the given level, derived from BLIND_LADDER:
+ * { 12: 100, 16: 500, 20: 1000, 28: 5000, 32: 25000, 36: 100000 }.
+ */
+export const COLOR_UPS = Object.freeze(colorUpSchedule(BLIND_LADDER, 4));
+
+// The smallest chip in play at each ladder level (index i = level i + 1).
+const LADDER_UNITS = (() => {
+  const units = [];
+  let di = -1;
+  for (let i = 0; i < CHIP_DENOMS.length; i++) if (allMultiples(BLIND_LADDER, CHIP_DENOMS[i])) di = i;
+  let unit = di >= 0 ? CHIP_DENOMS[di] : 1;
+  for (let L = 1; L <= BLIND_LADDER.length; L++) {
+    units.push(unit);
+    if (COLOR_UPS[L]) unit = CHIP_DENOMS[CHIP_DENOMS.indexOf(COLOR_UPS[L]) + 1];
+  }
+  return units;
+})();
+const LADDER_BY_BB = new Map(BLIND_LADDER.map((l, i) => [l.bb, i]));
+
+/** Smallest chip in play at ladder level `index` (1-based): 100 for L1-12, 500 for L13-16, 1,000 for L17-20 ... */
+export function chipUnitForLevel(index) {
+  const i = Math.max(1, Math.min(BLIND_LADDER.length, Math.floor(Number(index) || 1)));
+  return LADDER_UNITS[i - 1];
+}
+
+/**
+ * The chip unit for a level: every bet and raise is a multiple of it, except all-ins.
+ * Accepts a Level-like object { sb, bb, ante } (a BotView's { smallBlind, bigBlind, ante } works too) or a
+ * big blind number.
+ *   - Blinds on BLIND_LADDER follow the colour-up schedule (L1-12 -> 100, L13-16 -> 500, L17-20 -> 1,000 ...).
+ *   - Other blinds: the largest denomination (1, 5, 25, 100, 500, ...) that divides the blinds and the ante.
+ * The result always divides sb, bb and ante, so the blinds can be posted in whole chips.
+ * opts.ladderOnly: return 1 for blinds that are not on BLIND_LADDER (the engine's split-pot rule uses this,
+ * so custom test structures keep exact 1-chip splits).
+ */
+export function chipUnitFor(level, opts = {}) {
+  let sb = 0, bb = 0, ante = 0;
+  if (typeof level === 'number') bb = level;
+  else if (level && typeof level === 'object') {
+    sb = Number(level.sb ?? level.smallBlind) || 0;
+    bb = Number(level.bb ?? level.bigBlind) || 0;
+    ante = Number(level.ante) || 0;
+  }
+  if (!(bb > 0)) return CHIP_DENOMS[0];
+  const blinds = [sb, bb, ante].filter((x) => x > 0);
+  const divides = (d) => blinds.every((x) => x % d === 0);
+  const li = LADDER_BY_BB.get(bb);
+  let u = 1;
+  if (li !== undefined) u = LADDER_UNITS[li];
+  else if (opts.ladderOnly) return 1;
+  else for (const d of ALL_DENOMS) if (d <= bb && divides(d)) u = d;
+  // never a chip the blinds cannot be posted in (e.g. a ladder big blind with an unusual small blind)
+  let k = ALL_DENOMS.indexOf(u);
+  while (u > 1 && !divides(u)) u = k > 0 ? ALL_DENOMS[--k] : 1;
+  return u;
+}
+
+/** Round `amount` to a multiple of `unit`: mode 'nearest' (default), 'down' or 'up'. */
+export function roundToChip(amount, unit, mode = 'nearest') {
+  const u = Number(unit) > 0 ? Number(unit) : 1;
+  const q = (Number(amount) || 0) / u;
+  const n = mode === 'down' ? Math.floor(q + 1e-9) : mode === 'up' ? Math.ceil(q - 1e-9) : Math.round(q);
+  return n * u;
+}
+
+/**
+ * A legal bet/raise "to" amount on the chip grid (bots, the action sanitiser, the bet slider):
+ *   - `to` >= maxRaiseTo returns maxRaiseTo (the all-in, whatever its amount);
+ *   - otherwise `to` is rounded to a multiple of `unit` (mode 'nearest' | 'down' | 'up'), then raised to the
+ *     first multiple >= minRaiseTo;
+ *   - a rounded amount that reaches maxRaiseTo becomes maxRaiseTo (all-in).
+ * `legal` = { minRaiseTo, maxRaiseTo } (LegalActions). A result equal to maxRaiseTo means all-in; every other
+ * result is a multiple of `unit` and lies in [minRaiseTo, maxRaiseTo).
+ */
+export function snapRaiseTo(to, legal, unit, mode = 'nearest') {
+  const max = legal.maxRaiseTo;
+  const min = Math.min(legal.minRaiseTo, max);
+  const x = Math.round(Number(to));
+  if (!Number.isFinite(x)) return snapRaiseTo(min, legal, unit, 'up');
+  if (x >= max) return max;
+  let v = roundToChip(x, unit, mode);
+  if (v < min) v = roundToChip(min, unit, 'up');
+  return v >= max ? max : v;
+}
+
+/**
+ * Chip race at a colour-up: the chips below the new `unit` are raced off. Expected-value rounding (an odd
+ * remainder of at least half a unit becomes one new chip), and nobody is raced out of the tournament (a
+ * stack below one unit keeps one chip). A stack of 0 stays 0.
+ */
+export function raceOffStack(stack, unit) {
+  const s = Math.max(0, Math.floor(Number(stack) || 0));
+  if (s <= 0) return 0;
+  return Math.max(unit, roundToChip(s, unit, 'nearest'));
+}
 
 const SOURCES = [
   'https://somuchpoker.com/events-calendar/ip/2027/infinity-poker-incheon-2027-schedule-venue-and-event-guide',

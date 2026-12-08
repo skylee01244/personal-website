@@ -31,9 +31,9 @@
 //                all-in call. Raising is not offered when no other live player has chips, and
 //                then only the largest other live bet has to be matched.
 //   Pots       - uncalled bets are returned ('return' event) before the street's 'collect'.
-//                Side pots via pots.buildPots; ties split with pots.splitPot (odd chip to
-//                the first winner left of the button). Pots are awarded from the LAST side
-//                pot down to the main pot.
+//                Side pots via pots.buildPots; ties split with pots.splitPot down to the
+//                smallest chip in play on the ladder (odd chips to the first winner left of
+//                the button). Pots are awarded from the LAST side pot down to the main pot.
 //   Showdown   - the last aggressor on the final betting street shows first; with no bet on
 //                that street the first live player left of the button; then clockwise. When
 //                betting is over before the river (at most one player can still act), every
@@ -48,6 +48,7 @@
 import { makeDeck, isCard } from './cards.js';
 import { evaluate } from './evaluator.js';
 import { buildPots, splitPot } from './pots.js';
+import { chipUnitFor, raceOffStack } from '../config/structures.js';
 import { createRng } from './rng.js';
 
 const STREETS = ['preflop', 'flop', 'turn', 'river'];
@@ -133,6 +134,25 @@ export class HoldemTable {
     this._checkSeat(seat);
     if (this._h && this._h.inProgress) throw new Error('setButton: hand in progress');
     this._nextButton = seat;
+  }
+
+  /**
+   * Chip race at a colour-up break (between hands only, change 0010): every seated stack becomes whole
+   * chips of the new smallest denomination `unit` (config/structures.js raceOffStack: an odd remainder of
+   * at least half a chip becomes one chip, the rest is raced off; nobody is raced out). Call it when a
+   * 'break' TEvent carries colorUp, with unit = chipUnitFor(the next level).
+   * @returns {{ seat:number, id:*, from:number, to:number }[]} the stacks that changed
+   */
+  colorUp(unit) {
+    if (this._h && this._h.inProgress) throw new Error('colorUp: hand in progress');
+    if (!Number.isInteger(unit) || unit < 1) throw new Error(`colorUp: bad unit ${unit}`);
+    const out = [];
+    for (const rec of this._seats) {
+      if (!rec || rec.stack <= 0) continue;
+      const to = raceOffStack(rec.stack, unit);
+      if (to !== rec.stack) { out.push({ seat: rec.seat, id: rec.id, from: rec.stack, to }); rec.stack = to; }
+    }
+    return out;
   }
 
   get seats() {
@@ -722,7 +742,12 @@ export class HoldemTable {
 
   _award(potIndex, amount, winners, hand) {
     const h = this._h;
-    const shares = splitPot(amount, winners, h.button, this._n);
+    // Ties split down to the smallest chip in play (TDA), so stacks stay whole chips: 1,500 two ways at
+    // 100/200 is 800 + 700, not 750 + 750. Only for pots that are whole chips of a ladder level's unit (every
+    // pot once all bets are on the chip grid); off-ladder (test) blinds and odd pots keep the 1-chip split.
+    let unit = winners.length > 1 ? chipUnitFor(h.level, { ladderOnly: true }) : 1;
+    if (amount % unit !== 0) unit = 1;
+    const shares = splitPot(amount, winners, h.button, this._n, unit);
     for (const sh of shares) this._seats[sh.seat].stack += sh.amount;
     this._emit({ t: 'award', potIndex, amount, winners: shares, hand });
   }

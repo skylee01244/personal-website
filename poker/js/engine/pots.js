@@ -52,13 +52,19 @@ export function buildPots(contributions) {
 }
 
 /**
+ * Split a pot between tied winners. The pot is broken down to the smallest chip in play (`unit`, TDA:
+ * "split down to the lowest denomination in play"): each winner gets an equal number of those chips and the
+ * odd chip(s) go one at a time to the winners clockwise from the button. A part of the pot below one
+ * `unit` (only possible after an odd all-in) is split the same way in single chips. unit = 1 is the plain
+ * 1-chip split.
  * @param {number} amount
  * @param {number[]} winnerSeats
  * @param {number} buttonSeat
  * @param {number} seatCount
+ * @param {number} [unit=1] smallest chip in play (config/structures.js chipUnitFor)
  * @returns {{seat:number, amount:number}[]}
  */
-export function splitPot(amount, winnerSeats, buttonSeat, seatCount) {
+export function splitPot(amount, winnerSeats, buttonSeat, seatCount, unit = 1) {
   if (!winnerSeats || winnerSeats.length === 0) throw new Error('splitPot: no winners');
   if (!Number.isInteger(amount) || amount < 0) throw new Error(`splitPot: bad amount ${amount}`);
   const n = winnerSeats.length;
@@ -70,12 +76,18 @@ export function splitPot(amount, winnerSeats, buttonSeat, seatCount) {
   };
   const ordered = [...new Set(winnerSeats)].sort((a, b) => dist(a) - dist(b));
   if (ordered.length !== n) throw new Error('splitPot: duplicate winner seats');
-  const share = Math.floor(amount / n);
-  let odd = amount - share * n;
+  const u = Number.isInteger(unit) && unit > 1 ? unit : 1;
+  const rest = amount % u;              // below one chip of the unit (odd all-ins only)
+  const chips = (amount - rest) / u;    // whole chips of the smallest denomination in play
+  const share = Math.floor(chips / n);
+  let odd = chips - share * n;
+  const restShare = Math.floor(rest / n);
+  let oddRest = rest - restShare * n;
   return ordered.map((seat) => {
-    const extra = odd > 0 ? 1 : 0;
-    odd -= extra;
-    return { seat, amount: share + extra };
+    let a = share * u + restShare;
+    if (odd > 0) { a += u; odd--; }
+    if (oddRest > 0) { a += 1; oddRest--; }
+    return { seat, amount: a };
   });
 }
 

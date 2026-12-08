@@ -21,7 +21,7 @@
 //       ...animate / show the rest...
 //     }
 
-import { getPreset, levelsFor } from '../config/structures.js';
+import { getPreset, levelsFor, chipUnitFor, chipUnitForLevel } from '../config/structures.js';
 import { FieldModel, makeBotPlayer, estimateRank, computePayouts, drawStack } from './field.js';
 import { createRng } from './rng.js';
 
@@ -189,9 +189,11 @@ export class TournamentDirector {
   createBots(count) {
     const out = [];
     const late = (this.preset.startLevel || 1) > 1;
+    // late starts (Day 2 / Final Day) bag whole chips of the first level's smallest denomination
+    const round = chipUnitForLevel(this.preset.startLevel || 1);
     for (let i = 0; i < count; i++) {
       const stack = late
-        ? drawStack(this._fieldRng, this.preset.startingStack, { sigma: 0.55, minFrac: 0.2, maxFrac: 3.5 })
+        ? drawStack(this._fieldRng, this.preset.startingStack, { sigma: 0.55, minFrac: 0.2, maxFrac: 3.5, round })
         : this.preset.startingStack;
       const p = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames });
       out.push(p);
@@ -361,7 +363,7 @@ export class TournamentDirector {
   }
 
   _takeFromField(seat) {
-    const stack = this._field.drawRefillStack();
+    const stack = this._field.drawRefillStack({ unit: chipUnitFor(this.level) });
     this._field.take(stack);
     const player = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames });
     this._known.set(player.id, { id: player.id, name: player.name, stack, seat });
