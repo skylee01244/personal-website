@@ -260,12 +260,23 @@ function firstIn(ctx, B) {
   return foldAction(ctx, `${className(cls)} is outside my ${pos.label} opening range (~${pct(w)})`);
 }
 
+/**
+ * Isolation width facing `nL` limpers (F-08, change 0015). A live field isolates far less than it opens: the
+ * limper usually calls, everyone behind still acts, and over-limping is cheap. Width = the seat's open width x
+ * the profile's isoMult (0.3 station ... 0.8 maniac) x a limper factor (each extra limper -18%, floor 40%).
+ * At TAG strength that is ~7% from early position and ~27% on the button vs one limper (change 0005 used
+ * isoMult 1.1-2.0, i.e. wider than the open range: 27 of 27 limps were raised in the 0013 run).
+ */
+export function isoWidth(ctx, B, nL) {
+  return clamp(openWidth(ctx, B) * B.p.isoMult * Math.max(0.4, 1 - 0.18 * (nL - 1)), 0.01, 0.9);
+}
+
 function vsLimpers(ctx, B) {
   const p = B.p;
   const cls = ctx.cls;
   const nL = ctx.pre.limpers.length;
   if (ctx.effBB <= Math.max(PUSH_FOLD_FLOOR, p.pushFoldBB + noise(B, 0.6))) return pushFold(ctx, B, limperPriors(ctx), 'shove over limps');
-  const iso = clamp(openWidth(ctx, B) * p.isoMult * (1 - 0.08 * (nL - 1)), 0.01, 0.9);
+  const iso = isoWidth(ctx, B, nL);
   if (B.rng.next() < inTopProb(cls, iso)) {
     const ip = ctx.myPos.fromBtn >= 0 && ctx.myPos.fromBtn <= 1;
     const sizeBB = (3 + nL) * (ip ? 1 : 1.15) * Math.sqrt(p.sizeOpen);
@@ -289,13 +300,27 @@ function bbOption(ctx, B) {
   const p = B.p;
   const nL = ctx.pre.limpers.length;
   const onlySB = nL === 1 && ctx.pos[ctx.pre.limpers[0]] && ctx.pos[ctx.pre.limpers[0]].blind === 'sb';
-  const w = clamp((onlySB ? 0.22 : 0.09) * Math.pow(p.threeBet, 0.7), 0.02, 0.5);
+  // F-08: the BB raises limpers for value (~7% at TAG strength, ~5% for a nit, ~10% for a maniac) and
+  // checks its option otherwise; vs a lone SB completion it attacks wider.
+  const w = clamp((onlySB ? 0.2 : 0.07) * Math.pow(p.threeBet, 0.6), 0.02, 0.5);
   if (ctx.canRaise && B.rng.next() < strengthProb(ctx.cls, w)) {
     if (ctx.effBB <= p.pushFoldBB) return allinAction(ctx, 'Shove over the limp(s) from the BB');
     return raiseAction(ctx, (3.5 + nL) * ctx.bb, `Raise ${className(ctx.cls)} from the BB vs ${nL} limper(s)`);
   }
   return { type: 'check', why: 'Check my option in the big blind' };
 }
+
+/**
+ * Value 3-bet width (strength order) vs one open whose estimated width is `oWidth` (F-08, change 0015):
+ * 0.08 x oWidth^0.75 x threeBet. At TAG strength (threeBet 1.0): ~1.6% vs a 9-max UTG open (QQ+, AKs),
+ * ~2.7% vs the HJ, ~3.2% vs the CO, ~4.7% vs the button (some of it flats in position instead, below). Change 0005 used 0.2 x oWidth^1.25 x threeBet with
+ * threeBet 2.1 for the TAG: ~17% "value" vs a button open, and with ~5 players acting behind every open the
+ * field 3-bet 28% of all hands dealt (0013 F-08).
+ */
+export function value3BetWidth(oWidth, threeBet) {
+  return clamp(VALUE_3BET_K * Math.pow(oWidth, 0.75) * threeBet, 0.008, 0.3);
+}
+export const VALUE_3BET_K = 0.08;
 
 function vsOpen(ctx, B) {
   const p = B.p;
@@ -304,7 +329,7 @@ function vsOpen(ctx, B) {
   const lr = pre.lastRaise;
   const opener = lr.seat;
   const oPlayer = ctx.bySeat[opener];
-  const oRange = openRangeOf(ctx, opener, B);
+  const oRange = openRangeOf(ctx, opener, B, pre.limpers.length);
   const oWidth = rangePct(oRange);
   const oTotal = oPlayer.stack + oPlayer.bet;
   const effBB = Math.min(ctx.stackTotal, oTotal) / ctx.bb;
@@ -327,6 +352,11 @@ function vsOpen(ctx, B) {
     if (c === 'maniac' || c === 'lag') parts.push({ k: 'read', add: -0.02, label: 'the raiser is loose' });
     else if (c === 'nit') parts.push({ k: 'read', add: 0.03, label: 'the raiser is tight' });
   }
+  // F-08: deep and in position (not a blind), live players flat far more than they 3-bet: set value,
+  // suited hands and broadways play the pot in position with implied odds. `ipFlat` points come off the need.
+  if (ipReal && effBB > 40 && nCallers <= 1 && p.ipFlat > 0) {
+    parts.push({ k: 'ip', add: -p.ipFlat, label: 'being deep and in position (implied odds) helps' });
+  }
   const pi = priceInfo(ctx, eq, parts, R);
   // Even the loosest profile never calls a raise with junk whose realised equity is below
   // TRASH_FLOOR (e.g. 72o in the BB vs an UTG min-raise: 26% x 0.59 = 15%).
@@ -337,7 +367,7 @@ function vsOpen(ctx, B) {
 
   // ---- short: re-shove or fold (sometimes call with a great price) ----
   if (effBB <= 26) {
-    const priors = { [opener]: { range: oRange, key: `open${(ctx.pos[opener] || {}).fromBtn}` } };
+    const priors = { [opener]: { range: oRange, key: `open${(ctx.pos[opener] || {}).fromBtn}${pre.limpers.length ? `iso${pre.limpers.length}` : ''}` } };
     for (const s of pre.callers) priors[s] = { range: preflopRangeOf(ctx, s, B), key: 'flat' };
     const r = shoveEVFor(ctx, B, priors);
     const strong = strengthProb(cls, 0.03);
@@ -360,16 +390,18 @@ function vsOpen(ctx, B) {
   }
 
   // ---- deep: 3-bet value / bluff, flat, fold ----
-  // value 3-bets: tight vs early opens (UTG ~13% -> QQ+/AK at TAG strength), wide vs the button
-  let valueW = clamp(0.2 * Math.pow(oWidth, 1.25) * p.threeBet, 0.01, 0.3);
-  if (nCallers > 0) valueW *= 0.85;
+  // value 3-bets (F-08): QQ+/AK vs an early open at TAG strength, ~8% vs the button; in position deep some
+  // of the value range flats instead (JJ/TT/AQs like to see a flop in position in a live game)
+  let valueW = value3BetWidth(oWidth, p.threeBet);
+  if (nCallers > 0) valueW *= 0.5;  // squeezes: live players squeeze only for value
+  if (ipReal && effBB > 40) valueW *= 0.85;
   let v3 = strengthProb(cls, valueW);
   if (premium) v3 = ipVsOpener && B.rng.chance(p.slowplay * 0.5) ? 0 : 1;
   if (B.rng.next() < v3) return { ...threeBet(ctx, B, lr, ipVsOpener, `3-bet ${className(cls)} for value vs a ~${pct(oWidth)} range`), ...info };
   const cand = BLUFF_3BET[cls];
   if (cand > 0 && ctx.canRaise) {
     const late = (ctx.pos[opener] || {}).fromBtn <= 1;
-    const prob = p.threeBetBluff * cand * (late ? 1.4 : 0.6) * (nCallers ? 0.6 : 1) * (ipVsOpener ? 1 : 0.8);
+    const prob = p.threeBetBluff * cand * (late ? 1.4 : 0.6) * (nCallers ? 0.4 : 1) * (ipVsOpener ? 1 : 0.8);
     if (B.rng.next() < prob) return { ...threeBet(ctx, B, lr, ipVsOpener, `3-bet bluff with ${className(cls)} (blockers / playability)`), ...info };
   }
   if (premium) return { ...callAction(ctx, `Flat ${className(cls)} to trap`), ...info };

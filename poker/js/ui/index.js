@@ -81,8 +81,26 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
     sideBody);
   history.mount(sideBody);
 
-  screens.game.append(hud.el, stage, side, actionbar.el, actionbar.sheetEl);
+  // the coach's phone bottom sheet (F-07) sits with the action bar, above it, with its tap-outside scrim
+  screens.game.append(hud.el, stage, side, actionbar.el, actionbar.sheetEl, advice.scrimEl, advice.sheetEl);
   screens.game.classList.add('game');
+
+  // F-07: what the coach (pill stack and sheet) must not cover, in viewport px: the table's seats as reported by
+  // the game view (canvas px: opponents' name plates and heads, the hero's cards; see LocalView#tableKeepOuts),
+  // plus the HUD (it shares the landscape column with the sheet).
+  let keepOutProvider = null;
+  advice.setKeepOut(() => {
+    const out = [];
+    let rects = [];
+    try { rects = (keepOutProvider && keepOutProvider()) || []; } catch (err) { console.warn('[poker] keep-outs failed', err); }
+    if (rects.length) {
+      const cv = canvas.getBoundingClientRect();
+      for (const R of rects) out.push({ kind: R.kind, x0: cv.left + R.x0, x1: cv.left + R.x1, y0: cv.top + R.y0, y1: cv.top + R.y1 });
+    }
+    const hb = hud.el.getBoundingClientRect();
+    if (hb.width > 0 && hb.height > 0) out.push({ kind: 'hud', x0: hb.left, x1: hb.right, y0: hb.top, y1: hb.bottom });
+    return out;
+  });
 
   // ------------------------------------------------------------------ panels
   const pStatus = panels.create('panel-status', 'Tournament status');
@@ -160,6 +178,10 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
   actionbar.on('state', (s) => {
     screens.game.dataset.bar = s;
     if (s === 'idle' || s === 'pre') { advice.hideAids(); advice.hide(); }
+    if (s === 'size') advice.toggle(false); // the bet sheet replaces the coach sheet
+    // F-06: while the hero has a live hand (pre-actions, the decision, the bet sheet) stage banners dock into
+    // the HUD band instead of covering the table
+    overlays.setHeroInHand(s !== 'idle');
   });
 
   const applySettings = (s) => {
@@ -215,11 +237,14 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
       const r = stage.getBoundingClientRect();
       lastSize = { width: Math.round(r.width), height: Math.round(r.height), dpr: window.devicePixelRatio || 1 };
       root.style.setProperty('--hud-h', `${Math.round(hud.el.getBoundingClientRect().height)}px`);
+      root.style.setProperty('--bar-h', `${Math.round(actionbar.el.getBoundingClientRect().height)}px`);
       if (lastSize.width && lastSize.height) for (const cb of resizeCbs) { try { cb(lastSize); } catch (err) { console.error(err); } }
+      advice.refit(); // the seats moved: re-fit the coach stack (after the renderer's own resize callback)
     });
   });
   ro.observe(stage);
   ro.observe(hud.el);
+  ro.observe(actionbar.el);
 
   /** Subscribe to canvas-container size changes: cb({ width, height, dpr }) (CSS px). Returns an unsubscribe. */
   function onCanvasResize(cb) {
@@ -244,6 +269,17 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
 
     /** Full-screen spinner with text; setBusy(null) hides it. */
     setBusy: (text) => overlays.busy(text),
+
+    /**
+     * F-07: `fn()` -> rects in canvas CSS px ({ x0, y0, x1, y1, kind }) that the coach pill stack and its sheet
+     * must keep clear of (the game view passes the seats' name plates, heads and the hero's cards). null clears.
+     * Returns an unregister function (only clears if `fn` is still the current provider).
+     */
+    setKeepOutProvider(fn) {
+      keepOutProvider = typeof fn === 'function' ? fn : null;
+      advice.refit();
+      return () => { if (keepOutProvider === fn) keepOutProvider = null; };
+    },
 
     /** Panels: 'status' | 'history' | 'info' | 'settings' | 'menu' */
     openPanel, closePanel, togglePanel,

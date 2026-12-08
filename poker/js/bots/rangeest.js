@@ -47,14 +47,18 @@ const SB_COMPLETE = subtractRange(topRange(0.65), topRange(0.06), 0.8);
 const BB_CHECK = subtractRange(new Float64Array(NUM_CLASSES).fill(1), topRange(0.1), 0.85);
 const strengthTop = (w) => topRangeWith(STRENGTH_ORDER.start, STRENGTH_ORDER.end, Math.max(0, Math.min(1, w)));
 
-/** Stats-based looseness multiplier for an opponent (1 = population default). */
+/**
+ * Stats-based looseness multiplier for an opponent (1 = population default). The baselines are the live
+ * field of change 0015 (F-08): PFR ~11% for a regular (fewer isolations and 3-bets than in change 0005, same
+ * opening ranges), VPIP - PFR ~8% (more flats and over-limps), 3-bet ~2.3% per chance.
+ */
 function loosenessOf(B, seat, ctx, kind) {
   if (!B || !B.p.exploit || !B.opp) return 1;
   const st = B.opp.statsFor(ctx.bySeat[seat] && ctx.bySeat[seat].name);
   if (!st || st.hands < 20) return 1;
-  if (kind === 'open') return Math.max(0.45, Math.min(3, (st.pfr + 0.02) / 0.19));
-  if (kind === 'call') return Math.max(0.5, Math.min(2.5, (st.vpip - st.pfr + 0.03) / 0.09));
-  if (kind === 'agg') return Math.max(0.6, Math.min(3, (st.threeBet + 0.01) / 0.07));
+  if (kind === 'open') return Math.max(0.45, Math.min(3, (st.pfr + 0.02) / 0.14));
+  if (kind === 'call') return Math.max(0.5, Math.min(2.5, (st.vpip - st.pfr + 0.03) / 0.11));
+  if (kind === 'agg') return Math.max(0.6, Math.min(3, (st.threeBet + 0.01) / 0.033));
   return 1;
 }
 
@@ -90,7 +94,7 @@ function deadPreflop(ctx) {
  */
 export function shoveRangeOf(ctx, seat, idx, B) {
   const pre = ctx.streetInfo.preflop.actions;
-  let nRaisesBefore = 0;
+  let nRaisesBefore = 0, limpsBeforeOpen = 0;
   let cur = ctx.bb;
   let openerSeat = null, openTo = 0;
   for (let i = 0; i < idx; i++) {
@@ -98,7 +102,7 @@ export function shoveRangeOf(ctx, seat, idx, B) {
     if ((a.action === 'raise' || a.action === 'bet' || a.action === 'allin') && a.to > cur) {
       nRaisesBefore++; cur = a.to;
       if (nRaisesBefore === 1) { openerSeat = a.seat; openTo = a.to; }
-    }
+    } else if (a.action === 'call' && nRaisesBefore === 0) limpsBeforeOpen++;
   }
   const shover = ctx.bySeat[seat];
   const total = shover.stack + shover.bet;
@@ -124,7 +128,7 @@ export function shoveRangeOf(ctx, seat, idx, B) {
     const p = ctx.bySeat[s];
     if (!p) continue;
     const v = { total: p.stack + p.bet, bet: bets[s] || 0 };
-    if (s === openerSeat) { v.prior = openRangeOf(ctx, s, B); v.priorKey = 'open' + ctx.pos[s]?.fromBtn; }
+    if (s === openerSeat) { v.prior = openRangeOf(ctx, s, B, limpsBeforeOpen); v.priorKey = `open${ctx.pos[s]?.fromBtn}${limpsBeforeOpen ? `iso${limpsBeforeOpen}` : ''}`; }
     villains.push(v);
   }
   if (!villains.length) return strengthTop(0.3);
@@ -144,10 +148,19 @@ export function shoveRangeOf(ctx, seat, idx, B) {
 const PREMIUMS = [];
 { const w = parseRange('TT+, AQs+, AKo'); for (let i = 0; i < NUM_CLASSES; i++) if (w[i] > 0) PREMIUMS.push(i); }
 
-/** Raise-first-in range estimate of an opener. */
-export function openRangeOf(ctx, seat, B) {
+/**
+ * Isolation raises are narrower than opens (F-08, change 0015): the population isolates `nLimpers` limpers with
+ * about half its open width from that seat, minus 18% per extra limper (floor 40%), like preflop.js isoWidth.
+ */
+export const ISO_POP = 0.5;
+export function isoFactor(nLimpers) {
+  return nLimpers > 0 ? ISO_POP * Math.max(0.4, 1 - 0.18 * (nLimpers - 1)) : 1;
+}
+
+/** Raise-first-in range estimate of an opener (`nLimpers` > 0: an isolation raise over that many limpers). */
+export function openRangeOf(ctx, seat, B, nLimpers = 0) {
   const pos = ctx.pos[seat] || { fromBtn: 3 };
-  const w = baseOpenWidth(pos, ctx.hu) * POP_LOOSE * loosenessOf(B, seat, ctx, 'open');
+  const w = baseOpenWidth(pos, ctx.hu) * POP_LOOSE * loosenessOf(B, seat, ctx, 'open') * isoFactor(nLimpers);
   return topRange(Math.min(0.95, w));
 }
 
@@ -156,7 +169,7 @@ export function preflopRangeOf(ctx, seat, B) {
   const acts = ctx.pre.seatActions[seat] || [];
   const pre = ctx.streetInfo.preflop.actions;
   // replay preflop to find the situation of each of this seat's actions
-  let cur = ctx.bb, nR = 0;
+  let cur = ctx.bb, nR = 0, nLimps = 0, limpsAtRole = 0;
   let role = null, roleIdx = -1, openerSeat = null;
   pre.forEach((a, i) => {
     const agg = (a.action === 'raise' || a.action === 'bet' || a.action === 'allin') && a.to > cur;
@@ -165,8 +178,10 @@ export function preflopRangeOf(ctx, seat, B) {
       else if (a.action === 'call') role = nR === 0 ? 'limp' : `call${nR}`;
       else if (a.action === 'check') role = 'check';
       roleIdx = i;
+      limpsAtRole = nLimps;
     }
     if (agg) { nR++; cur = a.to; if (nR === 1) openerSeat = a.seat; }
+    else if (a.action === 'call' && nR === 0) nLimps++;
   });
   if (!acts.length || role === null) {
     // no voluntary action yet: a blind who has not acted, or someone who has not acted
@@ -176,13 +191,15 @@ export function preflopRangeOf(ctx, seat, B) {
   if (role.startsWith('shove')) return shoveRangeOf(ctx, seat, roleIdx, B);
   switch (role) {
     case 'raise0': {
-      return openRangeOf(ctx, seat, B);
+      return openRangeOf(ctx, seat, B, limpsAtRole);
     }
     case 'raise1': {
+      // F-08 (change 0015): the population 3-bets mostly for value (QQ+/AK vs early opens, ~6% vs the button)
+      // with few bluffs; change 0005 assumed 3.5% + 9% x the opener's width plus 30% of the bluff candidates.
       const ow = openerSeat !== null ? baseOpenWidth(ctx.pos[openerSeat] || { fromBtn: 3 }, ctx.hu) : 0.2;
       const loose = loosenessOf(B, seat, ctx, 'agg');
-      const value = strengthTop((0.035 + 0.09 * ow) * loose);
-      return mixRanges(value, 1, BLUFF_3BET, 0.3 * Math.min(1.5, loose));
+      const value = strengthTop((0.025 + 0.075 * ow) * loose);
+      return mixRanges(value, 1, BLUFF_3BET, 0.15 * Math.min(1.5, loose));
     }
     case 'raise2': return mixRanges(strengthTop(0.028 * loosenessOf(B, seat, ctx, 'agg')), 1, parseRange('A5s-A4s'), 0.3);
     case 'limp': return pos.blind === 'sb' ? SB_COMPLETE : LIMP_RANGE;

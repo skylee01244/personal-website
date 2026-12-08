@@ -1,6 +1,14 @@
-// Bot profiles: a realistic live-festival mix (see change/0005-bots.md for measured stats).
+// Bot profiles: a realistic live-festival mix (see change/0005-bots.md for the design and change/0015 for the
+// F-08 live-field retune and the measured stats).
 //
 // Every profile is a flat parameter set read by preflop.js / pushfold.js / postflop.js.
+//
+// Preflop aggression (change 0015, F-08: a ₩600K Asian live field at 100-150 BB, 9-handed): limpers are isolated
+// about half the time (isoMult = a fraction of the seat's open width; over-limps and BB checks are common), a
+// 3-bet happens in ~10% of hands dealt (value3BetWidth in preflop.js: QQ+/AK vs an early open at TAG strength),
+// nits and TAGs 3-bet almost only for value (threeBetBluff 0 / 0.05), and everyone flats more deep and in
+// position (`ipFlat`: equity points off the price for a flat in position at > 40 BB). Targets are the 40-100 BB
+// ring game of dev/bot-sim.mjs (tests/bots/calibration.test.js checks them +-4).
 // Widths are fractions of the 1326 combos; "margins" are added to the equity a call needs
 // (positive = tighter); "shifts" move value/raise equity thresholds (negative = thinner).
 //
@@ -17,13 +25,13 @@ export const PROFILES = {
     id: 'nit',
     label: 'Nit',
     description: 'Very tight and straightforward. Plays premiums and big pairs, rarely bluffs, folds to pressure; a bet usually means a real hand.',
-    targets: { vpip: [12, 15], pfr: [9, 12], af: [1.5, 2.5] },
+    targets: { vpip: [12, 16], pfr: [6, 10], af: [1.4, 2.2] },
     aggression: 'low-medium', bluffFreq: 0.12,
     // preflop
     openMult: 0.85, openAdd: 0.06, sbOpen: 0.3,
     // live nit: limps small pairs / suited aces it will not open from early position (set-mining)
-    limp: 0.3, limpWidth: 0.2, isoMult: 1.1, overLimp: 0.2, sbComplete: 0.1,
-    threeBet: 1.2, threeBetBluff: 0.04, flatMargin: 0.11, bbMargin: 0.11,
+    limp: 0.3, limpWidth: 0.2, isoMult: 0.26, overLimp: 0.45, sbComplete: 0.1,
+    threeBet: 0.6, threeBetBluff: 0, flatMargin: 0.11, bbMargin: 0.11, ipFlat: 0.05,
     fourBet: 0.7, fourBetBluff: 0.0, threeBetCallMargin: 0.08, callShoveMargin: 0.07,
     sizeOpen: 1.1, size3bet: 1.0, sizeTell: 0,
     pushFoldBB: 10, pushAdj: 0.35, reshoveAdj: 1.6,
@@ -36,12 +44,12 @@ export const PROFILES = {
   tag: {
     id: 'tag',
     label: 'TAG',
-    description: 'Solid tight-aggressive regular. Raises or folds preflop, c-bets often, value-bets well, bluffs mostly with draws.',
-    targets: { vpip: [18, 23], pfr: [15, 19], af: [2.5, 3.5] },
+    description: 'Solid tight-aggressive regular. Opens or folds first in, 3-bets for value, flats in position, c-bets often, value-bets well, bluffs mostly with draws.',
+    targets: { vpip: [17, 22], pfr: [10, 14], af: [1.8, 3.0] },
     aggression: 'medium-high', bluffFreq: 0.3,
     openMult: 1.1, openAdd: 0.11, sbOpen: 0.52,
-    limp: 0.05, limpWidth: 0.22, isoMult: 1.45, overLimp: 0.15, sbComplete: 0.12,
-    threeBet: 2.1, threeBetBluff: 0.5, flatMargin: 0.11, bbMargin: 0.095,
+    limp: 0.05, limpWidth: 0.22, isoMult: 0.28, overLimp: 0.4, sbComplete: 0.12,
+    threeBet: 1.0, threeBetBluff: 0.05, flatMargin: 0.11, bbMargin: 0.095, ipFlat: 0.07,
     fourBet: 1.0, fourBetBluff: 0.08, threeBetCallMargin: 0.04, callShoveMargin: 0.02,
     sizeOpen: 1.0, size3bet: 1.0, sizeTell: 0,
     pushFoldBB: 11.5, pushAdj: 0.05, reshoveAdj: 0.9,
@@ -53,12 +61,12 @@ export const PROFILES = {
   lag: {
     id: 'lag',
     label: 'LAG',
-    description: 'Loose-aggressive. Opens wide, 3-bets light, barrels scare cards and puts people to tough decisions; can be caught bluffing.',
-    targets: { vpip: [28, 34], pfr: [22, 27], af: [3, 4.5] },
+    description: 'Loose-aggressive. Opens wide, isolates limpers, 3-bets lighter than the regs, barrels scare cards and puts people to tough decisions; can be caught bluffing.',
+    targets: { vpip: [26, 33], pfr: [14, 20], af: [2.3, 3.6] },
     aggression: 'high', bluffFreq: 0.5,
     openMult: 1.5, openAdd: 0.165, sbOpen: 0.72,
-    limp: 0.3, limpWidth: 0.45, isoMult: 1.65, overLimp: 0.25, sbComplete: 0.2,
-    threeBet: 3.4, threeBetBluff: 1.0, flatMargin: 0.05, bbMargin: 0.03,
+    limp: 0.3, limpWidth: 0.45, isoMult: 0.38, overLimp: 0.4, sbComplete: 0.2,
+    threeBet: 1.5, threeBetBluff: 0.3, flatMargin: 0.05, bbMargin: 0.03, ipFlat: 0.05,
     fourBet: 1.3, fourBetBluff: 0.2, threeBetCallMargin: 0.01, callShoveMargin: 0.0,
     sizeOpen: 1.0, size3bet: 1.0, sizeTell: 0,
     pushFoldBB: 11, pushAdj: -0.25, reshoveAdj: 0.5,
@@ -70,12 +78,12 @@ export const PROFILES = {
   station: {
     id: 'station',
     label: 'Calling station',
-    description: 'Loose-passive recreational player. Limps and calls a lot, rarely raises or bluffs, pays off value bets and chases draws.',
-    targets: { vpip: [38, 48], pfr: [5, 10], af: [0.6, 1.3] },
+    description: 'Loose-passive recreational player. Limps, over-limps and limp-calls, calls a lot, rarely raises or bluffs, pays off value bets and chases draws.',
+    targets: { vpip: [42, 54], pfr: [3, 8], af: [0.5, 1.2] },
     aggression: 'low', bluffFreq: 0.04,
     openMult: 0.6, openAdd: 0.012, sbOpen: 0.13,
-    limp: 1.0, limpWidth: 0.5, isoMult: 0.6, overLimp: 0.85, sbComplete: 0.85,
-    threeBet: 0.45, threeBetBluff: 0.0, flatMargin: -0.07, bbMargin: -0.06,
+    limp: 1.0, limpWidth: 0.5, isoMult: 0.18, overLimp: 0.9, sbComplete: 0.85,
+    threeBet: 0.3, threeBetBluff: 0.0, flatMargin: -0.07, bbMargin: -0.06, ipFlat: 0.03,
     fourBet: 0.5, fourBetBluff: 0.0, threeBetCallMargin: -0.08, callShoveMargin: -0.05,
     sizeOpen: 1.2, size3bet: 0.9, sizeTell: 0.3,
     pushFoldBB: 9, pushAdj: 0.6, reshoveAdj: 1.8,
@@ -87,12 +95,12 @@ export const PROFILES = {
   maniac: {
     id: 'maniac',
     label: 'Maniac',
-    description: 'Hyper-aggressive. Raises and re-raises constantly, bluffs too much with big sizes and overbets; dangerous but spewy.',
-    targets: { vpip: [45, 60], pfr: [30, 45], af: [4, 8] },
+    description: 'Hyper-aggressive. Raises and re-raises far more than anyone else, bluffs too much with big sizes and overbets; dangerous but spewy.',
+    targets: { vpip: [45, 60], pfr: [20, 32], af: [3.5, 6] },
     aggression: 'very high', bluffFreq: 0.85,
     openMult: 2.2, openAdd: 0.2, sbOpen: 0.82,
-    limp: 0.45, limpWidth: 0.7, isoMult: 2.0, overLimp: 0.45, sbComplete: 0.6,
-    threeBet: 5.5, threeBetBluff: 1.3, flatMargin: -0.07, bbMargin: -0.08,
+    limp: 0.45, limpWidth: 0.7, isoMult: 0.5, overLimp: 0.45, sbComplete: 0.6,
+    threeBet: 1.8, threeBetBluff: 0.6, flatMargin: -0.07, bbMargin: -0.08, ipFlat: 0.03,
     fourBet: 2.2, fourBetBluff: 0.35, threeBetCallMargin: -0.04, callShoveMargin: -0.05,
     sizeOpen: 1.3, size3bet: 1.2, sizeTell: 0.15,
     pushFoldBB: 12, pushAdj: -0.5, reshoveAdj: 0.1,
@@ -105,11 +113,11 @@ export const PROFILES = {
     id: 'pro',
     label: 'Pro',
     description: 'The strongest regular. Position-aware, balanced c-bets and barrels, sharp push/fold and ICM, and adjusts to what it sees: bluffs stations less and calls maniacs lighter.',
-    targets: { vpip: [20, 26], pfr: [17, 22], af: [2.5, 4] },
+    targets: { vpip: [17, 23], pfr: [10, 15], af: [2.0, 3.2] },
     aggression: 'balanced', bluffFreq: 0.35,
     openMult: 1.12, openAdd: 0.145, sbOpen: 0.56,
-    limp: 0, limpWidth: 0, isoMult: 1.5, overLimp: 0.12, sbComplete: 0.12,
-    threeBet: 2.4, threeBetBluff: 0.7, flatMargin: 0.095, bbMargin: 0.07,
+    limp: 0, limpWidth: 0, isoMult: 0.32, overLimp: 0.35, sbComplete: 0.12,
+    threeBet: 1.15, threeBetBluff: 0.15, flatMargin: 0.095, bbMargin: 0.07, ipFlat: 0.07,
     fourBet: 1.1, fourBetBluff: 0.12, threeBetCallMargin: 0.03, callShoveMargin: 0.0,
     sizeOpen: 1.0, size3bet: 1.0, sizeTell: 0,
     pushFoldBB: 12.5, pushAdj: 0.0, reshoveAdj: 0.5,

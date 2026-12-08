@@ -46,6 +46,42 @@ export class LocalView {
     this._lastView = null;
     this._destroyed = false;
     this._reset(9);
+    // F-07 (change 0015): the coach pill stack and its sheet keep clear of the seats this view's table shows
+    this._unKeepOut = typeof ui?.setKeepOutProvider === 'function' ? ui.setKeepOutProvider(() => this.tableKeepOuts()) : null;
+  }
+
+  /**
+   * F-07: what the hero's DOM aids (coach pill, aids pills, the open coach sheet) must not cover, in canvas CSS px:
+   * every occupied opponent seat's name plate and head, and the hero's hole cards. Read-only from the renderer's
+   * current layout (TableRenderer.L / .seats / .hero); [] without a renderer or layout (Node tests, before the
+   * first deal).
+   */
+  tableKeepOuts() {
+    const r = this.renderer;
+    const L = r && r.L;
+    if (!L || !Array.isArray(L.seats) || !Array.isArray(r.seats)) return [];
+    const out = [];
+    const fin = (...v) => v.every(Number.isFinite);
+    for (const sv of r.seats) {
+      if (!sv || !sv.occ) continue;
+      const S = L.seats[sv.seat];
+      if (!S) continue;
+      const sk = sv.man && sv.man.sk;
+      const head = sk && sk.head && fin(sk.head.x, sk.head.y, sk.headR)
+        ? { seat: sv.seat, x0: sk.head.x - sk.headR, x1: sk.head.x + sk.headR, y0: sk.head.y - sk.headR, y1: sk.head.y + sk.headR } : null;
+      if (sv.seat === r.hero) {
+        // the two hole cards (rotated a little) fit in +-0.98 w by +-0.8 w around the cards' centre; the hero's
+        // own head stays visible too (every figure shows its head, owner request 5a)
+        const w = S.heroW || L.heroW;
+        if (S.cards && fin(S.cards.x, S.cards.y, w)) out.push({ kind: 'heroCards', seat: sv.seat, x0: S.cards.x - 0.98 * w, x1: S.cards.x + 0.98 * w, y0: S.cards.y - 0.8 * w, y1: S.cards.y + 0.8 * w });
+        if (head) out.push({ kind: 'heroHead', ...head });
+        continue;
+      }
+      const P = S.plate;
+      if (P && !S.plateHidden && fin(P.x, P.y, P.w, P.h)) out.push({ kind: 'plate', seat: sv.seat, x0: P.x - P.w / 2, x1: P.x + P.w / 2, y0: P.y - P.h / 2, y1: P.y + P.h / 2 });
+      if (head) out.push({ kind: 'head', ...head });
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- observer
@@ -153,6 +189,7 @@ export class LocalView {
     if (this._destroyed) return;
     this.cancelPrompt();
     this._destroyed = true;
+    try { this._unKeepOut?.(); } catch { /* cosmetic */ }
     try { this.alerts?.heroTurnEnd?.(); } catch { /* cosmetic */ }
   }
 

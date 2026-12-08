@@ -42,20 +42,25 @@ export class OpponentModel {
       hands: r.hands,
       vpip: r.vpip / r.hands,
       pfr: r.pfr / r.hands,
-      threeBet: r.threeBetOpp > 0 ? r.threeBet / r.threeBetOpp : 0.07,
+      threeBet: r.threeBetOpp > 0 ? r.threeBet / r.threeBetOpp : 0.025,
       af: r.calls > 0 ? r.aggr / r.calls : r.aggr > 0 ? 4 : 1.5,
       wtsd: r.flops > 0 ? r.showdowns / r.flops : 0.3,
     };
   }
 
-  /** Rough read: 'station' | 'maniac' | 'nit' | 'lag' | 'reg' | null (too few hands). */
+  /**
+   * Rough read: 'station' | 'maniac' | 'nit' | 'lag' | 'reg' | null (too few hands).
+   * Thresholds follow the live-field profiles of change 0015 (F-08: fewer isolations and 3-bets, so every
+   * PFR is lower than in change 0005): maniac ~53/22 (AF 4), LAG ~30/16, TAG/pro ~18/11, nit ~15/7,
+   * station ~50/5 in the 40-100 BB ring game.
+   */
   classify(name) {
     const s = this.statsFor(name);
     if (!s || s.hands < 20) return null;
-    if (s.vpip >= 0.4 && s.pfr >= 0.27 && s.af >= 2.5) return 'maniac';
+    if (s.vpip >= 0.4 && s.pfr >= 0.18 && s.af >= 2.5) return 'maniac';
     if (s.vpip >= 0.34 && s.pfr / Math.max(0.01, s.vpip) < 0.35) return 'station';
-    if (s.vpip <= 0.16) return 'nit';
-    if (s.vpip >= 0.27 && s.pfr >= 0.2) return 'lag';
+    if (s.vpip <= 0.165) return 'nit';
+    if (s.vpip >= 0.26 && s.pfr >= 0.14) return 'lag';
     return 'reg';
   }
 

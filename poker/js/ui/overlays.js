@@ -5,13 +5,36 @@ import { iconSvg } from './icons.js';
 import { chips, krw, ordinal, duration, blinds, ante, mmss, plural, compact } from './format.js';
 
 const BANNERS = {
-  bubble: { title: 'Bubble', subtitle: 'Next elimination — everyone else is in the money', cls: 'banner--bubble' },
-  itm: { title: 'In the money', subtitle: 'Every player left is guaranteed a payout', cls: 'banner--itm' },
-  finalTable: { title: 'Final table', subtitle: '', cls: 'banner--ft' },
-  headsUp: { title: 'Heads-up', subtitle: 'One opponent left', cls: 'banner--ft' },
-  winner: { title: 'Champion!', subtitle: 'You won the tournament', cls: 'banner--ft' },
-  custom: { title: '', subtitle: '', cls: '' },
+  bubble: { title: 'Bubble', subtitle: 'Next elimination — everyone else is in the money', short: 'next bust misses the money', cls: 'banner--bubble' },
+  itm: { title: 'In the money', subtitle: 'Every player left is guaranteed a payout', short: 'everyone left is paid', cls: 'banner--itm' },
+  finalTable: { title: 'Final table', subtitle: '', short: '', cls: 'banner--ft' },
+  headsUp: { title: 'Heads-up', subtitle: 'One opponent left', short: 'one opponent left', cls: 'banner--ft' },
+  winner: { title: 'Champion!', subtitle: 'You won the tournament', short: 'you won the tournament', cls: 'banner--ft' },
+  custom: { title: '', subtitle: '', short: '', cls: '' },
 };
+
+/**
+ * F-06 (change 0015): how a stage banner (bubble / in the money / final table ...) is shown.
+ *   'big'    - the centred banner over the table: only while the hero has no live hand (between hands, folded,
+ *              all-in with nothing to decide), when nobody needs to see the seats it covers;
+ *   'docked' - a slim one-line strip in the HUD band (the toast region, which sits over the HUD, never over the
+ *              table): while the hero has cards and a decision is pending or coming (pre-actions, the decision,
+ *              the bet sheet). A big banner on screen docks the moment the hero's hand starts.
+ */
+export function bannerMode({ heroInHand = false } = {}) {
+  return heroInHand ? 'docked' : 'big';
+}
+
+/** Title and one-line text of the docked strip for a banner. */
+export function dockedBanner(kind, { title, subtitle } = {}) {
+  const def = BANNERS[kind] || BANNERS.custom;
+  return { title: title ?? def.title, text: subtitle ?? def.short ?? '' };
+}
+
+/** How long a banner docked `elapsedMs` into its `totalMs` life stays as a strip (never a blink). */
+export function dockedMs(totalMs, elapsedMs) {
+  return Math.max(1500, Math.round(totalMs - Math.max(0, elapsedMs)));
+}
 
 export class Overlays {
   /**
@@ -25,6 +48,8 @@ export class Overlays {
     this.busyEl = busyEl;
     this._break = null;
     this._modals = [];
+    this._heroInHand = false;     // F-06: the hero has a live hand (set from the action bar state)
+    this._banners = new Set();    // stage banners still running ({ el | strip, ... })
     this._onKey = (e) => {
       const top = this._modals[this._modals.length - 1];
       if (e.key === 'Escape' && top?.dismissible) { e.preventDefault(); e.stopPropagation(); top.close(top.dismissValue); }
@@ -81,25 +106,61 @@ export class Overlays {
   // ---------------------------------------------------------------- banners
 
   /**
-   * Big centred banner over the table. kind: 'bubble' | 'itm' | 'finalTable' | 'headsUp' | 'winner' | 'custom'.
-   * Resolves when it has finished (so the controller can await it for pacing). Non-blocking for input.
+   * F-06: tell the overlays whether the hero has a live hand (the action bar is not idle: pre-actions, a decision
+   * or the bet sheet). While true, stage banners never cover the table: a big banner on screen docks into a slim
+   * strip in the HUD band at once, and new banners start docked (see bannerMode).
+   */
+  setHeroInHand(on) {
+    this._heroInHand = !!on;
+    if (this._heroInHand) for (const b of this._banners) if (b.el) this._dock(b);
+  }
+
+  get heroInHand() { return this._heroInHand; }
+
+  /**
+   * Stage banner. kind: 'bubble' | 'itm' | 'finalTable' | 'headsUp' | 'winner' | 'custom'. Big and centred over the
+   * table between hands; a slim strip in the HUD band while the hero has a live hand (F-06). Resolves when it
+   * has finished, after the same total time either way (so the controller can await it for pacing). Non-blocking
+   * for input.
    */
   async banner(kind, { title, subtitle, ms = 2600 } = {}) {
     const def = BANNERS[kind] || BANNERS.custom;
-    const el = h('div', { class: `banner ${def.cls}`, role: 'status' },
-      h('span', { class: 'banner__rule', 'aria-hidden': 'true' }),
-      h('span', { class: 'banner__title' }, title ?? def.title),
-      (subtitle ?? def.subtitle) ? h('span', { class: 'banner__sub' }, subtitle ?? def.subtitle) : null,
-      h('span', { class: 'banner__rule', 'aria-hidden': 'true' }));
-    this.stage.append(el);
-    this.announce(`${title ?? def.title}. ${subtitle ?? def.subtitle}`);
+    const t = title ?? def.title;
+    const sub = subtitle ?? def.subtitle;
+    this.announce(`${t}. ${sub}`);
+    const b = { kind, title, subtitle, total: ms, t0: Date.now(), el: null, strip: null };
+    this._banners.add(b);
+    if (bannerMode({ heroInHand: this._heroInHand }) === 'docked') this._dock(b);
+    else {
+      b.el = h('div', { class: `banner ${def.cls}`, role: 'status' },
+        h('span', { class: 'banner__rule', 'aria-hidden': 'true' }),
+        h('span', { class: 'banner__title' }, t),
+        sub ? h('span', { class: 'banner__sub' }, sub) : null,
+        h('span', { class: 'banner__rule', 'aria-hidden': 'true' }));
+      this.stage.append(b.el);
+    }
     await wait(20);
-    el.classList.add('is-in');
+    b.el?.classList.add('is-in');
     await wait(ms);
-    el.classList.remove('is-in');
-    el.classList.add('is-out');
+    this._banners.delete(b);
+    const el = b.el;
+    if (el) { el.classList.remove('is-in'); el.classList.add('is-out'); }
     await wait(400);
-    el.remove();
+    el?.remove();
+  }
+
+  /** Turn a running banner into a slim strip in the HUD band for the rest of its life. */
+  _dock(b) {
+    if (b.strip) return;
+    const el = b.el;
+    b.el = null;
+    if (el) { el.classList.remove('is-in'); el.classList.add('is-out'); setTimeout(() => el.remove(), 400); }
+    // a caller's own subtitle (e.g. "7 players left") is kept; the long default ones get their one-line form
+    const d = dockedBanner(b.kind, { title: b.title, subtitle: b.subtitle });
+    const strip = h('div', { class: `toast toast--stage toast--stage-${BANNERS[b.kind] ? b.kind : 'custom'}`, role: 'status' },
+      h('span', { class: 'toast__badge' }, d.title),
+      d.text ? h('span', { class: 'toast__text' }, d.text) : null);
+    b.strip = this._pushToast(strip, dockedMs(b.total, Date.now() - b.t0));
   }
 
   // ---------------------------------------------------------------- modal plumbing

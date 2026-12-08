@@ -91,7 +91,9 @@ export function priceReason(ctx, d, action) {
   if (d.lockNoFold) return `${odds}: ${d.hand || 'your hand'} is too strong to fold on the river (the nuts or the nut flush) -> call`;
   if (P(eq) >= P(reqRaw)) {
     if (Math.abs(P(reqRaw) - P(po)) <= 1) return `${odds}, need ${P(po)}% equity; you have ~${P(eq)}% ${vs} -> call${marginal ? '. Close: calling is fine' : ''}`;
-    if (P(reqRaw) > P(po)) return `${odds}: you need ~${P(reqRaw)}% here (${joinTop(ups) || 'a small edge'}) and you have ~${P(eq)}% ${vs} -> call${marginal ? '. Close: calling is fine' : ''}`;
+    // what pushes the requirement up, plus the biggest thing pulling it down (e.g. position, change 0015)
+    const offset = downs.length ? `; ${downs[0].label}` : '';
+    if (P(reqRaw) > P(po)) return `${odds}: you need ~${P(reqRaw)}% here (${joinTop(ups) || 'a small edge'}${offset}) and you have ~${P(eq)}% ${vs} -> call${marginal ? '. Close: calling is fine' : ''}`;
     return `${odds}: the price needs ${P(po)}%, but ${joinTop(downs) || 'the odds are good'}, so ~${P(reqRaw)}% is enough; you have ~${P(eq)}% ${vs} -> call`;
   }
   // a call with less than the requirement: only premium pairs / locks get here

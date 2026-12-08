@@ -1012,6 +1012,47 @@ kbd {
 .coach:not(.is-open) .coach__metrics { display: none; }
 .metric { padding: 0 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); font-size: 11px; line-height: 17px; color: #b5cde0; white-space: nowrap; }
 .metric b { margin-left: 4px; color: #fff; }
+/* F-07 (change 0015): pills dropped by the per-turn fit so the corner stack clears the seats' plates and heads
+   (js/ui/advice.js fitAidStack); the pill hides under its own open sheet */
+.aid.is-fitted-out, .aids.is-fitted-out { display: none; }
+.coach.is-sheet, .aids.is-sheet { visibility: hidden; }
+/* F-07: the open coach on phones is a bottom sheet that belongs to the hero. It slides up over the action bar and
+   the hero's own strip; its height is capped from the live seats (sheetMaxHeight) so it never reaches the hero's
+   cards or an opponent's plate or head. A tap anywhere (the transparent scrim, or the sheet), the x or Esc closes
+   it; acting closes it too. The landscape column and the wide layouts override this further down. */
+.coach-scrim { position: fixed; inset: 0; z-index: 38; background: transparent; }
+.coach-scrim[hidden], .coach-sheet[hidden] { display: none; }
+.coach-sheet {
+  position: fixed;
+  z-index: 39;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: calc(var(--bar-h, 74px) + 8vh);
+  padding: 6px max(14px, var(--safe-r)) calc(10px + var(--safe-b)) max(14px, var(--safe-l));
+  border-radius: 16px 16px 0 0;
+  background: linear-gradient(180deg, #162c3e, #0a1621);
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(140, 198, 242, 0.5);
+  cursor: pointer;
+  outline: none;
+  opacity: 0;
+  transform: translateY(18px);
+  transition: opacity 0.16s ease, transform 0.22s var(--ease);
+}
+.coach-sheet.is-in { opacity: 1; transform: none; }
+.coach-sheet__head { position: relative; display: flex; flex: none; align-items: center; gap: 8px; min-height: 28px; padding-right: 36px; }
+.coach-sheet__icon { display: flex; color: var(--blue); }
+.coach-sheet__title { font-size: 10.5px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--blue); }
+.coach-sheet__action { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 850; color: #fff; }
+.coach-sheet__close { position: absolute; top: 50%; right: -12px; width: 44px; height: 44px; transform: translateY(-50%); color: #b7d3e8; }
+.coach-sheet__close .ico { width: 15px; height: 15px; }
+.coach-sheet__metrics { display: flex; flex: none; flex-wrap: wrap; gap: 4px; }
+.coach-sheet__metrics[hidden] { display: none; }
+.coach-sheet__reason { flex: 1 1 auto; min-height: 0; margin: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; overflow-wrap: anywhere; font-size: 13px; line-height: 1.38; color: #d6e7f4; }
+.coach-sheet__reason[hidden] { display: none; }
 
 /* Stage banners */
 .banner {
@@ -1301,22 +1342,43 @@ kbd {
 .toast--warn { box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(240, 169, 59, 0.55); }
 .toast--error { box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(228, 90, 79, 0.65); }
 .toast--level { gap: 12px; padding: 8px 16px 8px 8px; background: linear-gradient(90deg, rgba(48, 36, 10, 0.97), rgba(12, 28, 20, 0.97)); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(217, 180, 91, 0.55); }
-/* QA-25: on phones the game's toasts are slim one-line strips right under the HUD, over the empty felt above
-   the dealer, so the level-up no longer covers the dealer and the top seats' plates while they act.
-   At most two are shown at once. (The landscape column layout places them itself, further down.) */
-@media (max-width: 899px) {
-  .app[data-screen="game"] .toasts { top: calc(var(--hud-h, 56px) + 4px); gap: 4px; width: min(96vw, 440px); }
-  .app[data-screen="game"] .toast { gap: 8px; padding: 5px 12px; border-radius: 10px; font-size: 13px; line-height: 1.25; }
-  .app[data-screen="game"] .toast__icon .ico { width: 15px; height: 15px; }
-  .app[data-screen="game"] .toast--level { padding: 3px 12px 3px 3px; }
-  .app[data-screen="game"] .toast--level .toast__badge { padding: 3px 8px; border-radius: 7px; font-size: 10px; }
-  .app[data-screen="game"] .toast--level .toast__badge b { font-size: 13px; }
-  .app[data-screen="game"] .toast--level .toast__main { flex-direction: row; align-items: baseline; gap: 10px; white-space: nowrap; }
-  .app[data-screen="game"] .toast--level .toast__blinds { font-size: 15px; }
-  .app[data-screen="game"] .toast--level .toast__ante { font-size: 12px; }
-  .app[data-screen="game"] .toast--level .toast__next { font-size: 11.5px; }
-  .app[data-screen="game"] .toast:nth-last-child(n+3) { display: none; }
+/* F-06 (change 0015; was QA-25's strip under the HUD, which still covered the dealer's head and the top seats'
+   plates): in the game every toast (busts, seat fills, level-up, colour-up) and every docked stage banner is a
+   slim one-line strip in the HUD band, laid over the HUD itself and never over the table, so no seat, plate or
+   the dealer is covered, whoever is acting. At most two show at once; the HUD's buttons on the right stay usable.
+   The landscape column and the wide HUD place the band themselves, further down. */
+.app[data-screen="game"] .toasts {
+  top: calc(var(--safe-t) + 3px);
+  left: calc(var(--safe-l) + 4px);
+  right: calc(var(--safe-r) + 96px);
+  width: auto;
+  height: calc(var(--hud-h, 56px) - var(--safe-t) - 6px);
+  justify-content: center;
+  align-items: stretch;
+  gap: 3px;
+  transform: none;
 }
+/* while it holds a toast the band is an opaque panel in the HUD's colours, so no half-covered HUD text peeks out */
+.app[data-screen="game"] .toasts:not(:empty) { padding: 0 2px; border-radius: 10px; background: linear-gradient(180deg, #040c08, #08160f); box-shadow: 0 0 0 1px rgba(217, 180, 91, 0.14); }
+.app[data-screen="game"] .toast { flex: none; height: 22px; gap: 7px; padding: 0 10px; border-radius: 8px; background: #0c1c14; font-size: 12.5px; line-height: 16px; white-space: nowrap; overflow: hidden; }
+.app[data-screen="game"] .toast--level { background: linear-gradient(90deg, #30240a, #0c1c14); }
+.app[data-screen="game"] .toast__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.app[data-screen="game"] .toast__icon .ico { width: 14px; height: 14px; }
+.app[data-screen="game"] .toast--level, .app[data-screen="game"] .toast--stage { padding: 0 10px 0 2px; }
+.app[data-screen="game"] .toast__badge { padding: 0 7px; border-radius: 6px; font-size: 10px; line-height: 18px; }
+.app[data-screen="game"] .toast--level .toast__badge b { font-size: 12.5px; }
+.app[data-screen="game"] .toast--level .toast__main { flex-direction: row; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.app[data-screen="game"] .toast--level .toast__blinds { font-size: 13.5px; }
+.app[data-screen="game"] .toast--level .toast__ante { font-size: 11.5px; }
+.app[data-screen="game"] .toast--level .toast__next { font-size: 11px; }
+.app[data-screen="game"] .toast:nth-last-child(n+3) { display: none; }
+/* F-06: a stage banner (bubble / in the money / final table) docked while the hero has a live hand */
+.toast--stage { animation: stage-strip 1.1s ease 2; }
+.app[data-screen="game"] .toast--stage-bubble, .toast--stage-bubble { background: linear-gradient(90deg, #46160e, #0c1c14); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 127, 97, 0.65); }
+.toast--stage-bubble .toast__badge { background: linear-gradient(180deg, #ffc8b8, #d9573f); color: #2b0b05; }
+.app[data-screen="game"] .toast--stage-itm, .toast--stage-itm { background: linear-gradient(90deg, #0e3a22, #0c1c14); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(103, 220, 159, 0.6); }
+.toast--stage-itm .toast__badge { background: linear-gradient(180deg, #c4f5d9, #3fae74); color: #052012; }
+@keyframes stage-strip { 0%, 100% { filter: none; } 50% { filter: brightness(1.35); } }
 .toast__badge { flex: none; padding: 8px 10px; border-radius: 10px; background: linear-gradient(180deg, #f7df9f, #c4953a); color: #1d1405; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
 .toast__badge b { font-size: 17px; }
 .toast__main { display: flex; flex-direction: column; min-width: 0; }
@@ -1424,6 +1486,10 @@ kbd {
   .hud__hero { order: 11; margin-left: auto; padding-right: 4px; text-align: right; }
   .hud__hero .hud__v { font-size: 16px; }
   .hud__tool--wide { display: inline-grid; }
+  /* F-06: the toast band over the middle of the wide HUD (the level, blinds, the hero's stack and the buttons
+     stay visible), never over the table's top seats */
+  .app[data-screen="game"] .toasts { top: calc(var(--safe-t) + 4px); left: 50%; right: auto; width: min(520px, calc(100vw - 600px)); height: calc(var(--hud-h, 56px) - var(--safe-t) - 8px); transform: translateX(-50%); }
+  .coach-sheet, .coach-scrim { display: none !important; }
 }
 @media (min-width: 900px) and (max-width: 1239px) and (min-height: 521px) {
   .hud__paid { display: none; }
@@ -1517,7 +1583,9 @@ kbd {
   .betsheet__range { height: 44px; }
   .betsheet__ends { display: none; }
   .aidstack { left: 8px; bottom: 8px; max-width: min(180px, 30%); }
-  .app[data-screen="game"] .toasts { top: calc(var(--safe-t) + 8px); left: calc((100% - var(--side-w)) / 2); width: min(60vw, 400px); }
+  /* F-06: the toast band sits over the HUD in the right-hand column, below its buttons, never over the table */
+  .app[data-screen="game"] .toasts { top: calc(var(--safe-t) + 52px); left: auto; right: calc(var(--safe-r) + 6px); width: calc(var(--side-w) - 14px); height: calc(var(--hud-h, 138px) - var(--safe-t) - 56px); justify-content: center; }
+  .coach-sheet { left: auto; width: calc(var(--side-w) + var(--safe-r)); max-height: calc(100% - var(--hud-h, 138px)); border-radius: 16px 0 0 0; padding-right: calc(12px + var(--safe-r)); }
   .sheet { --sheet-mode: side; top: 0; left: auto; width: min(420px, 62vw); max-height: none; padding: var(--safe-t) var(--safe-r) var(--safe-b) 0; border-radius: 22px 0 0 22px; transform: translateX(105%); box-shadow: -20px 0 60px rgba(0, 0, 0, 0.6), inset 1px 0 0 rgba(217, 180, 91, 0.35); }
   .sheet__grip { display: none; }
   .sheet__head { padding-top: 10px; }
