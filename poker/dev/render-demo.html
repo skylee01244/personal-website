@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Renderer demo: stick-figure poker table</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #070d0a; color: #e8f3ea; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+    #wrap { position: fixed; inset: 0; display: flex; flex-direction: column; }
+    #hud, #bar { display: none; flex: none; align-items: center; justify-content: center; gap: 10px; font-size: 12px; color: #cfe; background: #0e1813; border-bottom: 1px solid #1f3328; }
+    #hud { height: 56px; }
+    #bar { height: 132px; border-top: 1px solid #1f3328; border-bottom: none; }
+    #bar span { padding: 10px 14px; border-radius: 10px; background: #1c2c23; color: #9fb; font-weight: 700; }
+    body.frame #hud, body.frame #bar { display: flex; }
+    #table { flex: 1; width: 100%; min-height: 0; display: block; touch-action: manipulation; }
+    #panel { position: fixed; right: 8px; top: 8px; z-index: 5; background: rgba(10,16,13,0.92); border: 1px solid #284034; border-radius: 12px; padding: 8px 10px; font-size: 12px; max-width: min(92vw, 420px); box-shadow: 0 6px 24px #0008; }
+    body.frame #panel { top: 64px; }
+    #panel.min .body { display: none; }
+    #panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 5px 0; }
+    #panel button, #panel select { font: inherit; background: #1c2c23; color: #dfe; border: 1px solid #355; border-radius: 7px; padding: 4px 8px; cursor: pointer; }
+    #panel button.on { background: #2f6b47; border-color: #5a9; }
+    #panel label { display: inline-flex; align-items: center; gap: 4px; }
+    #step { opacity: 0.75; font-variant-numeric: tabular-nums; min-height: 1.2em; }
+    #toggle { font-weight: 800; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <div id="hud">HUD strip (UI shell) &middot; Level 3 &middot; 200/400 (400)</div>
+    <canvas id="table"></canvas>
+    <div id="bar"><span>Fold</span><span>Call 400</span><span>Raise</span></div>
+  </div>
+  <div id="panel">
+    <div class="row"><button id="toggle" title="Show/hide controls">&#9776; Renderer demo</button><span id="step"></span></div>
+    <div class="body">
+      <div class="row">
+        <button id="replay">&#8635; Replay hand script</button>
+        <button id="stacks">Stack sizes scene</button>
+        <button id="pause">Pause</button>
+      </div>
+      <div class="row">Speed:
+        <button data-speed="0.5">0.5x</button><button data-speed="1" class="on">1x</button><button data-speed="2">2x</button><button data-speed="instant">instant</button>
+      </div>
+      <div class="row">Seats:
+        <button data-seats="6">6</button><button data-seats="8">8</button><button data-seats="9" class="on">9</button><button data-seats="10">10</button>
+        &nbsp;Hero seat: <select id="hero"></select>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="four"> four-colour deck</label>
+        <label><input type="checkbox" id="sound"> sound</label>
+        <label><input type="checkbox" id="idle" checked> idle life</label>
+        <label><input type="checkbox" id="bb"> stack in BB</label>
+        <label><input type="checkbox" id="frame"> UI frame</label>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="./render-demo.js"></script>
+</body>
+</html>
