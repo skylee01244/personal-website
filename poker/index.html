@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <!-- Must run first. Vercel serves /poker without a trailing slash, which would break relative URLs. -->
+  <script>(function(){var p=location.pathname;if(!/\/$/.test(p)&&!/\.[a-z0-9]+$/i.test(p)){location.replace(p+'/'+location.search+location.hash);}})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Incheon Poker Practice</title>
+  <style>
+    html,body{margin:0;height:100%;background:#0b1a12;color:#e8f3ea;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+    main{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;box-sizing:border-box}
+    h1{font-size:clamp(22px,6vw,40px);margin:.2em 0} p{opacity:.8;max-width:34em;line-height:1.5}
+    .felt{width:min(80vw,420px);aspect-ratio:2/1;border-radius:50%;background:radial-gradient(#1f7a45,#0f4a2a);border:10px solid #5a3a1e;margin:24px auto;box-shadow:0 10px 30px #0008}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="felt"></div>
+    <h1>Incheon Poker Practice</h1>
+    <p>Under construction. A tournament practice table (Infinity Poker Incheon 2027 format) with bots, multiplayer and animated stick-figure players is being built. Check back soon.</p>
+  </main>
+</body>
+</html>
