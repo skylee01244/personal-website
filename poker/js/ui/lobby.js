@@ -1,0 +1,739 @@
+// Lobby screens: home (mode choice + countdown), single-player setup, host lobby, join screen.
+// Presets are INJECTED (they come from js/config/structures.js, owned by the engine).
+import { h, Emitter, setChildren, loadJSON, saveJSON, copyText } from './dom.js';
+import { iconSvg, brandChipSvg } from './icons.js';
+import { segmented, stepper, field } from './controls.js';
+import { renderSettingsForm } from './settings.js';
+import { chips, krw, krwCompact, countdownParts, plural } from './format.js';
+import { EVENT_START_MS } from './info.js';
+
+export const SETUP_KEY = 'poker.setup.v1';
+
+/** Bot profile weights per "table style" (profiles from the BOTS contract). */
+export const STYLE_WEIGHTS = Object.freeze({
+  mixed: { tag: 3, lag: 2, nit: 2, station: 2, maniac: 1, pro: 2 },
+  tight: { tag: 4, lag: 1, nit: 4, station: 1, maniac: 0, pro: 2 },
+  loose: { tag: 1, lag: 3, nit: 0, station: 4, maniac: 2, pro: 1 },
+  aggressive: { tag: 2, lag: 4, nit: 0, station: 1, maniac: 2, pro: 3 },
+});
+
+/** Hands per level for the "Fast" pace. */
+export const FAST_HANDS_PER_LEVEL = 5;
+export const SEAT_OPTIONS = [6, 8, 9, 10];
+export const FIELD_MIN = 10;
+export const FIELD_MAX = 3000;
+
+/** Presets may be an object keyed by id (contract) or an array. Returns an array. */
+export function presetList(presets) {
+  if (!presets) return [];
+  const arr = Array.isArray(presets) ? presets : Object.values(presets);
+  return arr.filter((p) => p && p.id);
+}
+
+export function liveHandsPerLevel(levelMinutes) {
+  return Math.max(1, Math.round((levelMinutes || 20) * 30 / 60));
+}
+
+/** Short card title: the part after " - " in the engine's long names ("Somuchpoker Championship - Day 1A/1B" -> "Day 1A/1B"). */
+export function presetTitle(p) {
+  const name = String(p?.name || '');
+  const i = name.indexOf(' - ');
+  return i >= 0 ? name.slice(i + 3) : name;
+}
+
+/** Compact label for summaries: "SC · Day 1A/1B", "Main Event · Day 2", "Quick 9-max Sit & Go". */
+export function presetShortName(p) {
+  return String(p?.name || '').replace('Somuchpoker Championship', 'SC').replace(' - ', ' · ');
+}
+
+/** Single-table preset (structures.js: mode 'sng'). */
+export function isSngPreset(p) {
+  return p?.mode === 'sng' || /^sng/.test(p?.id || '');
+}
+
+/** Total entries for a field size. Day-2 presets (survivorRate): fieldSize = players left, entries = fieldSize / survivorRate. */
+export function entriesFor(p, fieldSize) {
+  return p?.survivorRate ? Math.round(fieldSize / p.survivorRate) : fieldSize;
+}
+
+/**
+ * Prize-pool / paid-places estimate for the setup hint, using the same formula as the engine's computePayouts():
+ * pool = max(GTD, floor1000(entries x buy-in x (1 - rake))), paid = round(entries x paidFraction) (SNG: payoutPercents).
+ */
+export function estimatePool(preset, fieldSize) {
+  const entries = entriesFor(preset, fieldSize);
+  const rake = Number.isFinite(preset?.rake) ? preset.rake : 0.15;
+  const paidFraction = Number.isFinite(preset?.paidFraction) ? preset.paidFraction : 0.15;
+  const pool = Math.max(preset?.gtdKRW || 0, Math.floor((entries * (preset?.buyInKRW || 0) * (1 - rake)) / 1000) * 1000);
+  const paid = isSngPreset(preset) ? (preset.payoutPercents?.length || 3) : Math.max(1, Math.round(entries * paidFraction));
+  return { pool, paid, entries };
+}
+
+function presetBadge(p) {
+  if (isSngPreset(p)) return { cls: 'badge--practice', text: 'Practice' };
+  const e = p.estimated || {};
+  if (e.levelMinutes || e.structure || e.seats || e.startingStack) return { cls: 'badge--est', text: 'Estimated' };
+  return { cls: 'badge--off', text: 'Official' };
+}
+
+function estimatedList(p) {
+  const e = p.estimated || {};
+  return [e.levelMinutes && 'level length', e.structure && 'blind ladder', e.seats && 'table size',
+    e.startingStack && 'starting bag', e.startLevel && 'start level'].filter(Boolean);
+}
+
+function topbar(title, onBack, extra) {
+  return h('header', { class: 'topbar' },
+    h('button', { type: 'button', class: 'icon-btn topbar__back', 'aria-label': 'Back', html: iconSvg('back'), onclick: onBack }),
+    h('h1', { class: 'topbar__title' }, title),
+    extra || h('span', { class: 'topbar__spacer' }));
+}
+
+/**
+ * Bundle of game options shared by the single-player setup and the host lobby.
+ * value: { presetId, seatCount, format: 'mtt'|'sng', fieldSize, paceMode: 'live'|'fast'|'clock', difficulty, style }
+ */
+class GameOptions extends Emitter {
+  constructor({ presets, saved = {}, variant = 'single' }) {
+    super();
+    this.variant = variant;
+    this.presets = presetList(presets);
+    const p = this.presets.find((x) => x.id === saved.presetId) || this.presets[0] || null;
+    this.v = {
+      presetId: p?.id ?? null,
+      seatCount: SEAT_OPTIONS.includes(saved.seatCount) ? saved.seatCount : (p?.seatsPerTable || 9),
+      format: isSngPreset(p) ? 'sng' : saved.format === 'sng' || saved.format === 'mtt' ? saved.format : (variant === 'host' ? 'sng' : 'mtt'),
+      fieldSize: Number.isFinite(saved.fieldSize) ? saved.fieldSize : (p?.defaultFieldSize || 150),
+      paceMode: ['live', 'fast', 'clock'].includes(saved.paceMode) ? saved.paceMode : 'live',
+      difficulty: ['easy', 'normal', 'hard'].includes(saved.difficulty) ? saved.difficulty : 'normal',
+      style: STYLE_WEIGHTS[saved.style] ? saved.style : 'mixed',
+    };
+    this._build();
+  }
+
+  get preset() { return this.presets.find((x) => x.id === this.v.presetId) || null; }
+  get value() { return { ...this.v }; }
+
+  setPresets(presets) {
+    this.presets = presetList(presets);
+    if (!this.preset) this.v.presetId = this.presets[0]?.id ?? null;
+    this._renderPresets();
+    this._refresh();
+  }
+
+  _set(patch) {
+    Object.assign(this.v, patch);
+    this._refresh();
+    this.emit('change', this.value);
+  }
+
+  _build() {
+    this.presetGroup = h('div', { class: 'presets', role: 'radiogroup', 'aria-label': 'Tournament preset' });
+    this.presetGroup.addEventListener('keydown', (e) => {
+      const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+      if (!(e.key in keys)) return;
+      e.preventDefault();
+      const i = this.presets.findIndex((p) => p.id === this.v.presetId);
+      const next = this.presets[(i + keys[e.key] + this.presets.length) % this.presets.length];
+      if (next) { this._choosePreset(next.id); this.presetGroup.querySelector(`[data-id="${next.id}"]`)?.focus(); }
+    });
+    this._renderPresets();
+
+    this.seats = segmented({
+      name: 'Players per table', value: this.v.seatCount,
+      options: SEAT_OPTIONS.map((n) => ({ value: n, label: String(n), sub: n === 9 ? 'full ring' : n === 6 ? '6-max' : '' })),
+      onChange: (v) => this._set({ seatCount: v }),
+    });
+    this.format = segmented({
+      name: 'Format', value: this.v.format,
+      options: [
+        { value: 'mtt', label: 'MTT simulation', sub: 'Full field, refills, bubble' },
+        { value: 'sng', label: 'Sit & Go', sub: 'One table only' },
+      ],
+      onChange: (v) => this._set({ format: v }),
+    });
+    this.field = stepper({
+      value: this.v.fieldSize, min: FIELD_MIN, max: FIELD_MAX, step: 10, bigStep: { from: 500, step: 50 },
+      format: (n) => chips(n), ariaLabel: 'Field size (entries)', onChange: (v) => this._set({ fieldSize: v }),
+    });
+    this.fieldHint = h('p', { class: 'field__note' });
+    this.fieldLabel = h('span', null, 'Field size');
+    this.fieldLabelHint = h('span', { class: 'field__hint' }, 'total entries');
+    this.fieldRow = h('div', { class: 'field' },
+      h('div', { class: 'field__label' }, this.fieldLabel, this.fieldLabelHint),
+      h('div', { class: 'field__stack' }, this.field, this.fieldHint));
+    this.pace = segmented({
+      name: 'Pace', value: this.v.paceMode, options: this._paceOptions(),
+      onChange: (v) => this._set({ paceMode: v }),
+    });
+    this.paceNote = h('p', { class: 'field__note' });
+    this.difficulty = segmented({
+      name: 'Bot difficulty', value: this.v.difficulty,
+      options: [{ value: 'easy', label: 'Easy' }, { value: 'normal', label: 'Normal' }, { value: 'hard', label: 'Hard' }],
+      onChange: (v) => this._set({ difficulty: v }),
+    });
+    this.style = segmented({
+      name: 'Table style', value: this.v.style, cls: 'seg--wrap',
+      options: [{ value: 'mixed', label: 'Mixed' }, { value: 'tight', label: 'Tight' }, { value: 'loose', label: 'Loose' }, { value: 'aggressive', label: 'Aggro', title: 'Aggressive' }],
+      onChange: (v) => this._set({ style: v }),
+    });
+
+    this.presetSection = h('section', { class: 'card-sec' },
+      h('h3', { class: 'card-sec__title' }, 'Event'),
+      this.presetGroup);
+    this.tableSection = h('section', { class: 'card-sec' },
+      h('h3', { class: 'card-sec__title' }, 'Table & format'),
+      field('Players per table', this.seats, { hint: 'live default: 9' }),
+      field('Format', this.format),
+      this.fieldRow);
+    this.paceSection = h('section', { class: 'card-sec' },
+      h('h3', { class: 'card-sec__title' }, 'Pace'),
+      this.pace, this.paceNote);
+    this.botSection = h('section', { class: 'card-sec' },
+      h('h3', { class: 'card-sec__title' }, 'Opponents'),
+      field('Difficulty', this.difficulty),
+      field('Table style', this.style));
+    this._refresh();
+  }
+
+  _paceOptions() {
+    const lm = this.preset?.levelMinutes || 20;
+    return [
+      { value: 'live', label: 'Live pace', sub: `${liveHandsPerLevel(lm)} hands/level` },
+      { value: 'fast', label: 'Fast', sub: `${FAST_HANDS_PER_LEVEL} hands/level` },
+      { value: 'clock', label: 'Real clock', sub: `${lm} min/level` },
+    ];
+  }
+
+  _renderPresets() {
+    const cards = this.presets.map((p) => {
+      const b = presetBadge(p);
+      const e = p.estimated || {};
+      const estList = estimatedList(p);
+      const on = p.id === this.v.presetId;
+      const stat = (k, v, est) => h('span', { class: 'pstat' }, h('small', null, k), h('b', { class: est ? 'is-est' : null, title: est ? 'Estimated' : null }, v));
+      const sng = isSngPreset(p);
+      const lead = p.startLevel > 1 ? `Starts at level ${p.startLevel}. ` : '';
+      return h('button', {
+        type: 'button', class: `preset${on ? ' is-on' : ''}`, role: 'radio', 'aria-checked': String(on), tabindex: on ? '0' : '-1',
+        dataset: { id: p.id }, onclick: () => this._choosePreset(p.id),
+      },
+      h('span', { class: 'preset__top' },
+        h('span', { class: 'preset__event', title: p.event || '' }, String(p.event || '').replace(/^Event (#\d+) (.+)$/, '$2 $1')),
+        h('span', { class: `badge ${b.cls}` }, b.text)),
+      h('span', { class: 'preset__name', title: p.name }, presetTitle(p)),
+      h('span', { class: 'preset__stats' },
+        stat(p.survivorRate ? 'Avg bag' : 'Stack', `${e.startingStack ? '~' : ''}${chips(p.startingStack)}`, e.startingStack),
+        stat('Levels', `${e.levelMinutes ? '~' : ''}${p.levelMinutes} min`, e.levelMinutes),
+        p.buyInKRW ? stat('Buy-in', krwCompact(p.buyInKRW)) : stat('Seats', String(p.seatsPerTable || 9)),
+        p.gtdKRW ? stat('GTD', krwCompact(p.gtdKRW)) : sng ? stat('Paid', `Top ${p.payoutPercents?.length || 3}`) : stat('Buy-in', 'Free')),
+      estList.length ? h('span', { class: 'preset__note' }, `${lead}Estimated: ${estList.join(', ')}`)
+        : h('span', { class: 'preset__note preset__note--plain' }, sng ? `${lead}One table, no breaks, top ${p.payoutPercents?.length || 3} paid.` : `${lead}Official structure.`),
+      h('span', { class: 'preset__check', 'aria-hidden': 'true', html: iconSvg('check', { size: 16 }) }));
+    });
+    if (!cards.length) cards.push(h('p', { class: 'empty' }, 'No tournament presets available.'));
+    this.presetGroup.replaceChildren(...cards);
+  }
+
+  _choosePreset(id) {
+    const p = this.presets.find((x) => x.id === id);
+    if (!p) return;
+    const patch = { presetId: id, seatCount: SEAT_OPTIONS.includes(p.seatsPerTable) ? p.seatsPerTable : 9 };
+    if (isSngPreset(p)) patch.format = 'sng';
+    else if (this.variant !== 'host' && this.v.format === 'sng' && isSngPreset(this.preset)) patch.format = 'mtt';
+    if (this.variant !== 'host' || this.preset?.survivorRate || p.survivorRate) patch.fieldSize = p.defaultFieldSize || this.v.fieldSize;
+    this._set(patch);
+    for (const c of this.presetGroup.querySelectorAll('.preset')) {
+      const on = c.dataset.id === id;
+      c.classList.toggle('is-on', on);
+      c.setAttribute('aria-checked', String(on));
+      c.tabIndex = on ? 0 : -1;
+    }
+  }
+
+  _refresh() {
+    const p = this.preset;
+    this.seats.setValue(this.v.seatCount);
+    this.format.setValue(this.v.format);
+    this.field.setValue(this.v.fieldSize);
+    this.pace.setOptions(this._paceOptions(), this.v.paceMode);
+    this.difficulty.setValue(this.v.difficulty);
+    this.style.setValue(this.v.style);
+    this.fieldRow.hidden = this.v.format !== 'mtt';
+    if (p && this.v.format === 'mtt') {
+      const { pool, paid, entries } = estimatePool(p, this.v.fieldSize);
+      const day2 = !!p.survivorRate;
+      this.fieldLabel.textContent = day2 ? 'Players left' : 'Field size';
+      this.fieldLabelHint.textContent = day2 ? `of ≈ ${chips(entries)} entries` : 'total entries';
+      this.fieldHint.textContent = pool > 0 ? `≈ ${plural(paid, 'place')} paid · prize pool ≈ ${krwCompact(pool)} (est.)` : `≈ ${plural(paid, 'place')} paid (est.)`;
+    }
+    const lm = p?.levelMinutes || 20;
+    this.paceNote.textContent = {
+      live: `About 30 hands an hour, like a live full-ring table: a ${lm}-minute level lasts ${liveHandsPerLevel(lm)} hands, so you see exactly as many hands per level as you will in Incheon.`,
+      fast: `Levels go up every ${FAST_HANDS_PER_LEVEL} hands: the whole structure in one sitting.`,
+      clock: `Levels last ${lm} real minutes. Breaks are real too (you can skip them).`,
+    }[this.v.paceMode];
+  }
+
+  /** Description, e.g. "SC · Day 1A/1B · 9-max · 150 entries · Live pace". */
+  summary(extraSeats) {
+    return [this.preset ? presetShortName(this.preset) : 'No preset', this.details(extraSeats)].join(' · ');
+  }
+
+  /** The part after the preset name: "9-max · 150 entries · Live pace". */
+  details(extraSeats) {
+    const parts = [`${this.v.seatCount}-max`];
+    parts.push(this.v.format === 'mtt' ? `${chips(this.v.fieldSize)} ${this.preset?.survivorRate ? 'left' : 'entries'}` : (extraSeats || 'Sit & Go'));
+    parts.push({ live: 'Live pace', fast: 'Fast', clock: 'Real clock' }[this.v.paceMode]);
+    return parts.join(' · ');
+  }
+}
+
+/** Build the config object handed to startGame()/the controller. See change/0004-ui-shell.md. */
+export function buildGameConfig(kind, v, preset, extra = {}) {
+  const pace = v.paceMode === 'live' ? { mode: 'live', handsPerHour: 30 }
+    : v.paceMode === 'fast' ? { mode: 'fast', handsPerLevel: FAST_HANDS_PER_LEVEL }
+      : { mode: 'clock' };
+  const presetId = preset?.id ?? v.presetId;
+  const fieldSize = v.format === 'sng' ? (extra.sngFieldSize ?? v.seatCount) : v.fieldSize;
+  return {
+    kind,
+    presetId,
+    preset: preset || null,
+    seatCount: v.seatCount,
+    format: v.format,
+    fieldSize,
+    pace,
+    // Ready for: new TournamentDirector({ ...config.td, rng, heroId })
+    td: { preset: presetId, seatCount: v.seatCount, fieldSize, mode: v.format, pace: { ...pace } },
+    bots: { difficulty: v.difficulty, style: v.style, weights: { ...STYLE_WEIGHTS[v.style] } },
+    ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'sngFieldSize')),
+  };
+}
+
+export class Lobby extends Emitter {
+  /**
+   * @param {object} o
+   * @param {{home, setup, host, join}: HTMLElement} o.screens  the screen <section>s to render into
+   * @param {object|object[]} o.presets  PRESETS from js/config/structures.js
+   * @param {import('./settings.js').Settings} o.settings
+   * @param {(name: string) => void} o.showScreen
+   * @param {(name: string) => void} o.openPanel
+   * @param {import('./overlays.js').Overlays} o.overlays
+   */
+  constructor({ screens, presets, settings, showScreen, openPanel, overlays }) {
+    super();
+    this.screens = screens;
+    this.presets = presets;
+    this.settings = settings;
+    this._show = showScreen;
+    this._openPanel = openPanel;
+    this.overlays = overlays;
+    this.saved = loadJSON(SETUP_KEY, {}) || {};
+    this._homeResolve = null;
+    this._setupResolve = null;
+    this._countdownTimer = null;
+    this._buildHome();
+  }
+
+  setPresets(presets) {
+    this.presets = presets;
+    this._single?.opts.setPresets(presets);
+    this._host?.opts.setPresets(presets);
+  }
+
+  // ================================================================= HOME
+
+  /** Show the home screen. Resolves with the chosen mode: 'single' | 'host' | 'join'. */
+  showHome() {
+    this._show('home');
+    this._tickCountdown();
+    clearInterval(this._countdownTimer);
+    this._countdownTimer = setInterval(() => this._tickCountdown(), 20000);
+    this._homeResolve?.(null);
+    return new Promise((resolve) => { this._homeResolve = resolve; });
+  }
+
+  _chooseMode(mode) {
+    clearInterval(this._countdownTimer);
+    const r = this._homeResolve;
+    this._homeResolve = null;
+    r?.(mode);
+    this.emit('mode', mode);
+  }
+
+  _buildHome() {
+    const mode = (id, ico, title, sub, primary) => h('button', {
+      type: 'button', class: `mode${primary ? ' mode--primary' : ''}`, dataset: { mode: id }, onclick: () => this._chooseMode(id),
+    },
+    h('span', { class: 'mode__icon', html: iconSvg(ico, { size: 26 }) }),
+    h('span', { class: 'mode__text' }, h('span', { class: 'mode__title' }, title), h('span', { class: 'mode__sub' }, sub)),
+    h('span', { class: 'mode__chev', html: iconSvg('chevron', { size: 20 }) }));
+
+    this.cd = {
+      d: h('b'), hrs: h('b'), m: h('b'),
+      wrap: null, done: h('p', { class: 'countdown__done', hidden: true }, 'Shuffle up and deal — the event is under way!'),
+    };
+    const unit = (b, label) => h('span', { class: 'countdown__unit' }, b, h('small', null, label));
+    this.cd.wrap = h('div', { class: 'countdown__units', role: 'timer', 'aria-live': 'off' }, unit(this.cd.d, 'days'), unit(this.cd.hrs, 'hours'), unit(this.cd.m, 'min'));
+
+    const home = h('div', { class: 'home' },
+      h('div', { class: 'home__top' },
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Tournament info', title: 'Tournament info', html: iconSvg('info'), onclick: () => this._openPanel('info') }),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Settings', title: 'Settings', html: iconSvg('settings'), onclick: () => this._openPanel('settings') })),
+      h('div', { class: 'home__hero' },
+        h('div', { class: 'home__chip', html: brandChipSvg(84) }),
+        h('p', { class: 'eyebrow' }, 'Infinity Poker Incheon 2027'),
+        h('h1', { class: 'home__title' }, 'Incheon Poker', h('span', null, ' Practice')),
+        h('p', { class: 'home__tagline' }, 'Train for the Somuchpoker Championship: 30,000 stack, ₩600K buy-in, ₩50M GTD.'),
+        h('div', { class: 'countdown' },
+          this.cd.wrap, this.cd.done,
+          h('p', { class: 'countdown__where' },
+            h('span', { html: iconSvg('calendar', { size: 15 }) }), ' Day 1A · Thu 5 Mar 2027, 12:00',
+            h('span', { class: 'dot', 'aria-hidden': 'true' }, '·'),
+            h('span', { html: iconSvg('pin', { size: 15 }) }), ' Paradise City'))),
+      h('nav', { class: 'modes', 'aria-label': 'Choose a mode' },
+        mode('single', 'spade', 'Tournament practice', 'Solo vs bots · the exact SC format', true),
+        mode('host', 'users', 'Play with friends — Host', 'Create a room, add bots, share the link'),
+        mode('join', 'join', 'Join friends', 'Enter a room code from the host')),
+      h('p', { class: 'home__foot' }, 'Blind ladder and level times are estimates until the official structure is published.'));
+    setChildren(this.screens.home, h('div', { class: 'screen__scroll' }, home));
+  }
+
+  _tickCountdown() {
+    const p = countdownParts(EVENT_START_MS, Date.now());
+    this.cd.wrap.hidden = p.done;
+    this.cd.done.hidden = !p.done;
+    this.cd.d.textContent = String(p.days);
+    this.cd.hrs.textContent = String(p.hours).padStart(2, '0');
+    this.cd.m.textContent = String(p.minutes).padStart(2, '0');
+    this.cd.wrap.setAttribute('aria-label', `${p.days} days, ${p.hours} hours and ${p.minutes} minutes until Day 1A`);
+  }
+
+  // ================================================================= SINGLE-PLAYER SETUP
+
+  /** Show the single-player setup. Resolves with a config object, or null if the user goes back. */
+  showSingleSetup() {
+    if (!this._single) this._buildSingle();
+    this._single.name.value = this.settings.value('playerName') || '';
+    this._show('setup');
+    this._setupResolve?.(null);
+    return new Promise((resolve) => { this._setupResolve = resolve; });
+  }
+
+  _buildSingle() {
+    const opts = new GameOptions({ presets: this.presets, saved: this.saved.single, variant: 'single' });
+    const name = h('input', { class: 'input', id: 'setup-name', maxlength: '16', autocomplete: 'nickname', placeholder: 'Hero', enterkeyhint: 'done', spellcheck: 'false' });
+    const summary = h('p', { class: 'foot__summary' });
+    const start = h('button', { type: 'button', class: 'btn btn--gold btn--lg foot__go' }, h('span', { html: iconSvg('spade', { size: 18 }) }), 'Start tournament');
+    const updateSummary = () => {
+      setChildren(summary, h('b', null, opts.preset ? presetShortName(opts.preset) : 'Choose an event'), h('span', null, opts.details()));
+      start.disabled = !opts.preset;
+    };
+    opts.on('change', updateSummary);
+    updateSummary();
+
+    const back = () => {
+      const r = this._setupResolve;
+      this._setupResolve = null;
+      r?.(null);
+      this.emit('back', 'setup');
+    };
+    start.addEventListener('click', () => {
+      if (!opts.preset) return;
+      const playerName = (name.value.trim() || 'Hero').slice(0, 16);
+      this.settings.set({ playerName });
+      this.saved.single = opts.value;
+      saveJSON(SETUP_KEY, this.saved);
+      const config = buildGameConfig('single', opts.value, opts.preset, { playerName, settings: this.settings.get() });
+      const r = this._setupResolve;
+      this._setupResolve = null;
+      r?.(config);
+      this.emit('start', config);
+    });
+
+    const you = h('section', { class: 'card-sec' },
+      h('h3', { class: 'card-sec__title' }, 'You'),
+      field(h('label', { for: 'setup-name' }, 'Your name'), name));
+    const display = h('section', { class: 'card-sec card-sec--form' },
+      renderSettingsForm(this.settings, { groups: ['display', 'aids'] }));
+
+    setChildren(this.screens.setup,
+      topbar('Tournament practice', back),
+      h('div', { class: 'screen__scroll' }, h('div', { class: 'screen__inner setup' },
+        opts.presetSection,
+        h('div', { class: 'setup__grid' }, opts.tableSection, opts.paceSection, opts.botSection, you, display))),
+      h('footer', { class: 'screen__foot' }, summary, start));
+    this._single = { opts, name, start };
+  }
+
+  // ================================================================= HOST LOBBY
+
+  /**
+   * Show the host lobby.
+   * handlers: { onStart(config), onBack(), onKick(player), onChange(config) }
+   * Returns a controller:
+   *   setRoom(code, shareUrl?)  setStatus(text, kind: 'ok'|'wait'|'error')  setPlayers([{ id, name, ready, isHost, isYou, connected }])
+   *   getConfig()  setStartEnabled(bool|null)  close()
+   */
+  showHostLobby(handlers = {}) {
+    if (!this._host) this._buildHost();
+    const H = this._host;
+    H.handlers = handlers;
+    H.name.value = this.settings.value('playerName') || '';
+    this._show('host');
+    H.refresh();
+    return H.ctl;
+  }
+
+  _buildHost() {
+    const H = { handlers: {}, players: [], code: '', url: '', startOverride: null };
+    const opts = new GameOptions({ presets: this.presets, saved: this.saved.host, variant: 'host' });
+    H.opts = opts;
+    const savedBots = Number.isFinite(this.saved.hostBots) ? this.saved.hostBots : 5;
+
+    const codeEl = h('div', { class: 'room__code', 'aria-live': 'polite' }, '·····');
+    const status = h('p', { class: 'room__status is-wait' }, h('span', { class: 'room__dot', 'aria-hidden': 'true' }), h('span', null, 'Creating room…'));
+    const link = h('input', { class: 'input input--link', readonly: true, 'aria-label': 'Invite link', value: '' });
+    const copyBtn = h('button', { type: 'button', class: 'btn btn--ghost btn--sm', html: `${iconSvg('copy', { size: 18 })}<span>Copy</span>` });
+    const shareBtn = h('button', { type: 'button', class: 'btn btn--felt btn--sm', hidden: !navigator.share, html: `${iconSvg('share', { size: 18 })}<span>Share</span>` });
+    copyBtn.addEventListener('click', async () => {
+      const ok = await copyText(H.url);
+      this.overlays?.toast(ok ? 'Invite link copied' : 'Copy failed — select the link and copy it', { kind: ok ? 'success' : 'warn', icon: ok ? 'check' : 'info' });
+    });
+    shareBtn.addEventListener('click', async () => {
+      try { await navigator.share({ title: 'Incheon Poker Practice', text: `Join my poker table — room ${H.code}`, url: H.url }); } catch { /* cancelled */ }
+    });
+
+    const list = h('ul', { class: 'players', 'aria-label': 'Players in the room' });
+    const seatsLine = h('p', { class: 'players__seats' });
+    const bots = stepper({
+      value: savedBots, min: 0, max: Math.max(0, opts.value.seatCount - 1), ariaLabel: 'Bots',
+      onChange: () => { H.refresh(); H.changed(); },
+    });
+    const name = h('input', { class: 'input', id: 'host-name', maxlength: '16', autocomplete: 'nickname', placeholder: 'Host', spellcheck: 'false' });
+    name.addEventListener('change', () => this.settings.set({ playerName: name.value.trim().slice(0, 16) }));
+    H.name = name;
+    const summary = h('p', { class: 'foot__summary' });
+    const start = h('button', { type: 'button', class: 'btn btn--gold btn--lg foot__go' }, 'Start game');
+    const settingsSummary = h('span', { class: 'details__summary-text' });
+
+    H.humans = () => Math.max(1, H.players.length);
+    H.maxBots = () => Math.max(0, opts.value.seatCount - H.humans());
+    H.getConfig = () => {
+      const humans = H.humans();
+      const botCount = Math.min(bots.value, H.maxBots());
+      const playerName = (name.value.trim() || 'Host').slice(0, 16);
+      return buildGameConfig('host', opts.value, opts.preset, {
+        sngFieldSize: humans + botCount, playerName, botCount, roomCode: H.code,
+        players: H.players.map((p) => ({ ...p })), settings: this.settings.get(),
+      });
+    };
+    H.changed = () => H.handlers.onChange?.(H.getConfig());
+    H.refresh = () => {
+      bots.setBounds(0, H.maxBots());
+      const humans = H.humans();
+      const total = humans + bots.value;
+      seatsLine.textContent = `${plural(humans, 'player')} + ${plural(bots.value, 'bot')} = ${total} of ${opts.value.seatCount} seats`;
+      settingsSummary.textContent = opts.summary(`${total} players`);
+      setChildren(summary, h('b', null, opts.preset ? presetShortName(opts.preset) : 'Choose an event'), h('span', null, `${total} at the table · ${opts.value.seatCount}-max`));
+      start.disabled = H.startOverride != null ? !H.startOverride : (total < 2 || !opts.preset || !H.code);
+    };
+    H.renderPlayers = () => {
+      const rows = H.players.length ? H.players : [{ id: 'you', name: name.value || 'You', isHost: true, isYou: true, ready: true, connected: true }];
+      setChildren(list, rows.map((p) => h('li', { class: `player${p.connected === false ? ' is-away' : ''}` },
+        h('span', { class: 'player__avatar', 'aria-hidden': 'true' }, (p.name || '?').trim().charAt(0).toUpperCase() || '?'),
+        h('span', { class: 'player__name' }, p.name || 'Player',
+          p.isHost ? h('span', { class: 'tag tag--gold' }, 'Host') : null,
+          p.isYou && !p.isHost ? h('span', { class: 'tag' }, 'You') : null),
+        h('span', { class: `player__ready ${p.ready || p.isHost ? 'is-ready' : ''}` }, p.connected === false ? 'Disconnected' : (p.ready || p.isHost ? 'Ready' : 'Not ready')),
+        !p.isHost && H.handlers.onKick ? h('button', {
+          type: 'button', class: 'icon-btn player__kick', 'aria-label': `Remove ${p.name}`, title: 'Remove player', html: iconSvg('kick', { size: 18 }),
+          onclick: async () => {
+            const ok = await this.overlays.confirm({ title: `Remove ${p.name}?`, message: 'They will be disconnected from the room.', okText: 'Remove', danger: true });
+            if (ok) H.handlers.onKick?.(p);
+          },
+        }) : null)));
+    };
+    opts.on('change', () => { H.refresh(); H.changed(); });
+
+    start.addEventListener('click', () => {
+      this.saved.host = opts.value;
+      this.saved.hostBots = bots.value;
+      saveJSON(SETUP_KEY, this.saved);
+      this.settings.set({ playerName: (name.value.trim() || 'Host').slice(0, 16) });
+      const config = H.getConfig();
+      H.handlers.onStart?.(config);
+      this.emit('start', config);
+    });
+    const back = () => { H.handlers.onBack?.(); this.emit('back', 'host'); };
+
+    H.ctl = {
+      setRoom: (code, shareUrl) => {
+        H.code = String(code || '').toUpperCase();
+        codeEl.textContent = H.code || '·····';
+        codeEl.setAttribute('aria-label', `Room code ${H.code.split('').join(' ')}`);
+        let url = shareUrl;
+        if (!url) {
+          const u = new URL(location.href);
+          u.search = '';
+          u.hash = '';
+          u.searchParams.set('room', H.code);
+          url = u.toString();
+        }
+        H.url = url;
+        link.value = url;
+        H.refresh();
+      },
+      setStatus: (text, kind = 'ok') => {
+        status.className = `room__status is-${kind}`;
+        status.lastChild.textContent = text;
+      },
+      setPlayers: (players) => {
+        H.players = Array.isArray(players) ? players : [];
+        H.renderPlayers();
+        H.refresh();
+      },
+      getConfig: () => H.getConfig(),
+      setStartEnabled: (v) => { H.startOverride = v; H.refresh(); },
+      close: () => {},
+      el: this.screens.host,
+    };
+
+    setChildren(this.screens.host,
+      topbar('Host a game', back),
+      h('div', { class: 'screen__scroll' }, h('div', { class: 'screen__inner host' },
+        h('section', { class: 'card-sec room' },
+          h('p', { class: 'eyebrow' }, 'Room code'),
+          codeEl, status,
+          h('div', { class: 'room__share' }, link, copyBtn, shareBtn),
+          h('p', { class: 'field__note' }, 'Friends open the link (or enter the code under “Join friends”).')),
+        h('section', { class: 'card-sec' },
+          h('h3', { class: 'card-sec__title' }, 'Players'),
+          list,
+          field(h('span', { class: 'bots-label' }, h('span', { html: iconSvg('bot', { size: 18 }) }), 'Bots'), bots, { cls: 'field--inline' }),
+          seatsLine),
+        h('section', { class: 'card-sec' },
+          h('h3', { class: 'card-sec__title' }, 'You'),
+          field(h('label', { for: 'host-name' }, 'Your name'), name)),
+        h('details', { class: 'card-sec details' },
+          h('summary', { class: 'details__summary' }, h('span', { class: 'card-sec__title' }, 'Game settings'), settingsSummary, h('span', { class: 'details__chev', html: iconSvg('chevron', { size: 18 }) })),
+          h('div', { class: 'details__body' }, opts.presetSection, opts.tableSection, opts.paceSection, opts.botSection)))),
+      h('footer', { class: 'screen__foot' }, summary, start));
+    H.renderPlayers();
+    this._host = H;
+  }
+
+  // ================================================================= JOIN
+
+  /**
+   * Show the join screen.
+   * handlers: { onJoin({ name, code }), onCancel(), onReady(ready), onLeave() }
+   * prefill:  { code?, name? }   (main.js passes the ?room= URL parameter)
+   * Returns a controller: setConnecting(text?)  setError(message)  setJoined({ roomCode, hostName?, players })
+   *                       setPlayers(players)  setReady(bool)  reset()  close()
+   */
+  showJoin(handlers = {}, prefill = {}) {
+    if (!this._join) this._buildJoin();
+    const J = this._join;
+    J.handlers = handlers;
+    J.reset();
+    J.name.value = prefill.name ?? this.settings.value('playerName') ?? '';
+    J.code.value = normaliseCode(prefill.code || '');
+    J.validate();
+    this._show('join');
+    return J.ctl;
+  }
+
+  _buildJoin() {
+    const J = { handlers: {}, ready: false };
+    J.name = h('input', { class: 'input', id: 'join-name', maxlength: '16', autocomplete: 'nickname', placeholder: 'Your name', spellcheck: 'false', enterkeyhint: 'next' });
+    J.code = h('input', {
+      class: 'input input--code', id: 'join-code', maxlength: '5', autocomplete: 'off', autocapitalize: 'characters',
+      spellcheck: 'false', placeholder: 'ABCDE', inputmode: 'text', enterkeyhint: 'go', 'aria-describedby': 'join-code-hint',
+    });
+    const err = h('p', { class: 'form-error', role: 'alert', hidden: true });
+    const go = h('button', { type: 'submit', class: 'btn btn--gold btn--lg btn--block' }, 'Join room');
+    const form = h('form', { class: 'join__form card-sec', novalidate: true },
+      field(h('label', { for: 'join-name' }, 'Your name'), J.name),
+      field(h('label', { for: 'join-code' }, 'Room code'), J.code),
+      h('p', { class: 'field__note', id: 'join-code-hint' }, 'Five letters or numbers. Opening the host’s invite link fills this in for you.'),
+      err, go);
+    const connText = h('p', { class: 'join__conn-text' }, 'Connecting…');
+    const conn = h('div', { class: 'join__conn card-sec', hidden: true },
+      h('span', { class: 'spinner spinner--lg', 'aria-hidden': 'true' }), connText,
+      h('button', { type: 'button', class: 'btn btn--ghost', onclick: () => { J.handlers.onCancel?.(); J.reset(); } }, 'Cancel'));
+    const roomCode = h('span', { class: 'join__room' });
+    const list = h('ul', { class: 'players', 'aria-label': 'Players in the room' });
+    const readyBtn = h('button', { type: 'button', class: 'btn btn--felt btn--lg btn--block', 'aria-pressed': 'false' }, 'I’m ready');
+    readyBtn.addEventListener('click', () => { J.ctl.setReady(!J.ready); J.handlers.onReady?.(J.ready); });
+    const joined = h('div', { class: 'join__joined', hidden: true },
+      h('section', { class: 'card-sec join__welcome' },
+        h('p', { class: 'eyebrow' }, 'You’re in'), h('p', { class: 'join__title' }, 'Room ', roomCode),
+        h('p', { class: 'join__wait' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Waiting for the host to start the game…')),
+      h('section', { class: 'card-sec' }, h('h3', { class: 'card-sec__title' }, 'Players'), list),
+      readyBtn,
+      h('button', { type: 'button', class: 'btn btn--ghost btn--block', onclick: () => { J.handlers.onLeave?.(); J.reset(); } }, 'Leave room'));
+
+    J.validate = () => {
+      const code = normaliseCode(J.code.value);
+      if (J.code.value !== code) J.code.value = code;
+      go.disabled = !(J.name.value.trim() && /^[A-Z0-9]{5}$/.test(code));
+    };
+    J.name.addEventListener('input', J.validate);
+    J.code.addEventListener('input', J.validate);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      J.validate();
+      if (go.disabled) return;
+      const name = J.name.value.trim().slice(0, 16);
+      this.settings.set({ playerName: name });
+      err.hidden = true;
+      J.handlers.onJoin?.({ name, code: J.code.value });
+      this.emit('join', { name, code: J.code.value });
+    });
+    J.setState = (s) => {
+      this.screens.join.dataset.state = s;
+      form.hidden = s !== 'form';
+      conn.hidden = s !== 'connecting';
+      joined.hidden = s !== 'joined';
+    };
+    J.reset = () => { J.ready = false; readyBtn.setAttribute('aria-pressed', 'false'); readyBtn.textContent = 'I’m ready'; err.hidden = true; J.setState('form'); };
+    const renderPlayers = (players = []) => setChildren(list, players.map((p) => h('li', { class: 'player' },
+      h('span', { class: 'player__avatar', 'aria-hidden': 'true' }, (p.name || '?').charAt(0).toUpperCase()),
+      h('span', { class: 'player__name' }, p.name, p.isHost ? h('span', { class: 'tag tag--gold' }, 'Host') : null, p.isYou ? h('span', { class: 'tag' }, 'You') : null),
+      h('span', { class: `player__ready ${p.ready || p.isHost ? 'is-ready' : ''}` }, p.ready || p.isHost ? 'Ready' : 'Not ready'))));
+
+    J.ctl = {
+      setConnecting: (text) => { connText.textContent = text || `Connecting to room ${J.code.value}…`; J.setState('connecting'); },
+      setError: (message) => { err.textContent = message; err.hidden = false; J.setState('form'); },
+      setJoined: ({ roomCode: rc, players } = {}) => { roomCode.textContent = rc || J.code.value; renderPlayers(players); J.setState('joined'); },
+      setPlayers: (players) => renderPlayers(players),
+      setReady: (v) => {
+        J.ready = !!v;
+        readyBtn.setAttribute('aria-pressed', String(J.ready));
+        readyBtn.textContent = J.ready ? 'Ready ✓ (tap to undo)' : 'I’m ready';
+        readyBtn.classList.toggle('is-on', J.ready);
+      },
+      reset: () => J.reset(),
+      close: () => {},
+    };
+
+    const back = () => { J.handlers.onCancel?.(); this.emit('back', 'join'); };
+    setChildren(this.screens.join,
+      topbar('Join friends', back),
+      h('div', { class: 'screen__scroll' }, h('div', { class: 'screen__inner join' },
+        h('div', { class: 'join__intro' },
+          h('span', { class: 'join__icon', html: iconSvg('join', { size: 28 }) }),
+          h('p', null, 'Join a table hosted by a friend. Everyone plays in their own browser; the host runs the game.')),
+        form, conn, joined)));
+    this._join = J;
+    J.setState('form');
+  }
+
+  destroy() { clearInterval(this._countdownTimer); }
+}
+
+export function normaliseCode(s) {
+  return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+}

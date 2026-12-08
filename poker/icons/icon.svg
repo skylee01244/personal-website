@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="felt" cx="50%" cy="36%" r="78%">
+      <stop offset="0" stop-color="#2b9c60"/>
+      <stop offset="0.6" stop-color="#156640"/>
+      <stop offset="1" stop-color="#093a22"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbe5a8"/>
+      <stop offset="0.5" stop-color="#dcb158"/>
+      <stop offset="1" stop-color="#a47828"/>
+    </linearGradient>
+    <radialGradient id="inner" cx="50%" cy="38%" r="70%">
+      <stop offset="0" stop-color="#26904f"/>
+      <stop offset="1" stop-color="#0d4629"/>
+    </radialGradient>
+    <linearGradient id="spade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff1c6"/>
+      <stop offset="1" stop-color="#d9ae52"/>
+    </linearGradient>
+  </defs>
+  <rect id="bg" width="512" height="512" rx="112" fill="url(#felt)"/>
+  <circle cx="256" cy="266" r="184" fill="#000" opacity="0.28"/>
+  <circle cx="256" cy="256" r="182" fill="url(#gold)"/>
+  <g fill="#0e3b24">
+    <rect x="236" y="76" width="40" height="50" rx="9"/>
+    <rect x="236" y="76" width="40" height="50" rx="9" transform="rotate(45 256 256)"/>
+    <rect x="236" y="76" width="40" height="50" rx="9" transform="rotate(90 256 256)"/>
+    <rect x="236" y="76" width="40" height="50" rx="9" transform="rotate(135 256 256)"/>
+    <rect x="236" y="76" width="40" height="50" rx="9" transform="rotate(180 256 256)"/>
+    <rect x="236" y="76" width="40" height="50" rx="9" transform="rotate(225 256 256)"/>
+    <rect x="236" y="76" width="40" height="50" rx="9" transform="rotate(270 256 256)"/>
+    <rect x="236" y="76" width="40" height="50" rx="9" transform="rotate(315 256 256)"/>
+  </g>
+  <circle cx="256" cy="256" r="126" fill="url(#inner)" stroke="#f4d88f" stroke-width="6"/>
+  <circle cx="256" cy="256" r="106" fill="none" stroke="#f4d88f" stroke-width="2.5" stroke-dasharray="7 11" opacity="0.55"/>
+  <path transform="translate(256 260) scale(5.1) translate(-50 -46.5)" fill="url(#spade)"
+        d="M50 30c5.6 6.8 13 11.6 13 18.6a6.7 6.7 0 0 1-11.4 4.7L53 63h-6l1.4-9.7A6.7 6.7 0 0 1 37 48.6C37 41.6 44.4 36.8 50 30z"/>
+</svg>
