@@ -7,6 +7,7 @@
 // The client never decides anything: it shows what the host sends, and answers `turn` messages with an
 // action for that exact turn (handNo + turnId). See change/0007-multiplayer.md.
 import { LocalView } from '../app/local-view.js';
+import { safeFallback } from '../app/actions.js';
 import { evaluate } from '../engine/evaluator.js';
 import { Emitter } from './emitter.js';
 import { NetError } from './transport.js';
@@ -508,10 +509,12 @@ export class ClientGame extends Emitter {
           try { this.ui.overlays?.hideBreak?.(); } catch { /* ignore */ }
           this.handNo = m.handNo ?? this.handNo;
         }
+        // The host acted for us (turn timer, disconnect): close the stale prompt BEFORE the view sees the act.
+        // LocalView answers our own fold/all-in with actionbar.setIdle(), which resolves an open prompt with
+        // null; that null must read as "cancelled", not as "no answer" (_turn answers those with check/fold).
+        if (e.t === 'act' && e.seat === view.seat) this._cancelPrompt();
         this._track(e, m.handNo);
         await view.deliver(e, { kind: 'engine', handNo: m.handNo });
-        // the host acted for us (turn timer, disconnect): close a stale prompt
-        if (e.t === 'act' && e.seat === view.seat) this._cancelPrompt();
         return;
       }
       case 'tevent': {
@@ -556,10 +559,16 @@ export class ClientGame extends Emitter {
         console.error('[net] prompt failed', err);
       }
       if (this._prompt === p) this._prompt = null;
-      if (action && !p.cancelled && !this.destroyed) {
-        this.stats.actionsSent += 1;
-        this.session.sendAction(p.handNo, p.turnId, action);
+      if (p.cancelled || this.destroyed) return;
+      if (!action) {
+        // The prompt ended without a choice, yet nobody cancelled this turn: the host is still waiting for it.
+        // Answer check/fold now, as the host's controller does with a null from a local seat, instead of
+        // leaving the whole table to wait out the turn timer and this player's time bank (change 0012).
+        action = safeFallback(m.legal);
+        console.warn(`[net] the prompt for turn ${p.turnId} ended without an action; answering ${action.type}`);
       }
+      this.stats.actionsSent += 1;
+      this.session.sendAction(p.handNo, p.turnId, action);
     })();
   }
 
