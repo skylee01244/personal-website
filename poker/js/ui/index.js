@@ -24,7 +24,7 @@ export const WIDE_MQ = '(min-width: 1100px) and (min-height: 600px)';
 const SHORTCUTS = [
   ['F', 'Fold'], ['C', 'Check / call'], ['R', 'Bet / raise (opens sizing)'], ['A', 'All-in (opens sizing at max)'],
   ['Enter', 'Confirm bet size'], ['Esc', 'Cancel sizing / close panel'], ['← → ↑ ↓', 'Adjust size (Shift = ½ BB+)'],
-  ['PgUp / PgDn', '±5 BB'], ['1 – 5', 'Quick sizes'],
+  ['PgUp / PgDn', '±5 BB'], ['1 – 5', 'Quick sizes'], ['S', 'Skip the rest of a hand you are out of'],
 ];
 
 /**
@@ -68,7 +68,10 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
     isBlocked: () => overlays.modalOpen || !!panels.current || currentScreen !== 'game',
     announce: (t) => overlays.announce(t),
   });
-  stageOverlay.append(advice.el, advice.aidsEl);
+  // The coach and the aids pills share the bottom-left corner of the table (QA-03): the coach stacks above
+  // the pills as one more (expandable) line, clear of the hero's cards, which sit at and right of the
+  // bottom centre. On wide screens the same stack is the bubble above the pills row.
+  stageOverlay.append(h('div', { class: 'aidstack' }, advice.el, advice.aidsEl));
 
   // Side panel (wide layouts): live hand history.
   const sideBody = h('div', { class: 'sidepanel__body' });

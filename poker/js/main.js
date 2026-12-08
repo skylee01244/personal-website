@@ -2,6 +2,7 @@
 // and hand finished configs to the game controller (INTEGRATION HOOK below).
 import { createUI } from './ui/index.js';
 import { normaliseCode } from './ui/lobby.js';
+import { loadSave, clearSave, describeSave } from './app/save.js';
 
 /** Presets in display order (PRESET_ORDER when the module provides it). */
 function ordered(presets, order) {
@@ -33,12 +34,54 @@ let controller = null;
 // ---------------------------------------------------------------- navigation
 
 async function goHome() {
+  refreshResume();
   const mode = await ui.lobby.showHome();
+  if (mode === 'resume') return goResume();
   if (mode === 'single') return goSingle();
   if (mode === 'host') return goHost();
   if (mode === 'join') return goJoin();
   return undefined;
 }
+
+// ---------------------------------------------------------------- resume (QA-05, change 0011)
+// The single-player controller saves the tournament at every hand end (js/app/save.js). Home offers it back.
+
+function presetById(id) {
+  return structures.presets.find((p) => p && p.id === id) || null;
+}
+
+/** Show or hide the home screen's "Resume tournament" card. Discards (with a toast) a save this build cannot use. */
+function refreshResume() {
+  const r = loadSave();
+  let save = r.status === 'ok' ? r.save : null;
+  if (save && !presetById(save.config.presetId || save.config.td?.preset)) save = null;
+  if (!save && r.status !== 'none') {
+    console.info('[poker] discarding a saved tournament this version cannot resume:', r.reason || 'unknown preset');
+    clearSave();
+    ui.overlays.toast('Your saved tournament was from an older version and could not be resumed.', { kind: 'warn', ms: 4200 });
+  }
+  ui.lobby.setResume(save ? describeSave(save) : null);
+  return save;
+}
+
+async function goResume() {
+  const save = refreshResume();
+  if (!save) return goHome();
+  const preset = presetById(save.config.presetId || save.config.td?.preset);
+  const config = { ...save.config, preset };
+  return startGame(config, { resume: save });
+}
+
+ui.lobby.on('discard', async () => {
+  const ok = await ui.overlays.confirm({
+    title: 'Discard the saved tournament?', message: 'You will not be able to resume it.',
+    okText: 'Discard', cancelText: 'Keep it', danger: true,
+  });
+  if (!ok) return;
+  clearSave();
+  ui.lobby.setResume(null);
+  ui.overlays.toast('Saved tournament discarded');
+});
 
 async function goSingle() {
   const config = await ui.lobby.showSingleSetup();
@@ -118,6 +161,7 @@ async function startGame(config, extra = {}) {
       controller = await mod.startGame({
         ui, config, structures: structures.module, onExit,
         createController: extra.createController || null, sessionHooks: extra.sessionHooks || null,
+        resume: extra.resume || null, // QA-05: continue a saved single-player tournament
       });
       return controller;
     } else if (typeof mod.GameController === 'function') {
@@ -146,6 +190,7 @@ async function startGame(config, extra = {}) {
 ui.on('leave', () => {
   try { controller?.destroy?.(); } catch (err) { console.error(err); }
   controller = null;
+  if (!hostRoom && !clientRoom) clearSave(); // QA-05: leaving a single-player tournament ends it
   if (hostRoom) { hostRoom.close('host-left'); hostRoom = null; }
   if (clientRoom) { clientRoom.leave(); clientRoom = null; }
   ui.resetGame();

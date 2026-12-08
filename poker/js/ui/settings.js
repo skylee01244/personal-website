@@ -20,9 +20,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   showHints: false,       // practice aid: coach hints (equity, suggested action)
   sidePanel: true,        // desktop: keep the hand-history side panel open
   shotClock: false,       // live shot clock on your decisions: 30 s plus a 60 s time bank (js/app/controller.js)
+  autoSkip: false,        // single player: skip (fast-forward) the rest of a hand as soon as you fold (QA-01)
 });
 
-const BOOL_KEYS = ['fourColor', 'sound', 'haptics', 'confirmFold', 'showPotOdds', 'showM', 'showHints', 'sidePanel', 'shotClock'];
+const BOOL_KEYS = ['fourColor', 'sound', 'haptics', 'confirmFold', 'showPotOdds', 'showM', 'showHints', 'sidePanel', 'shotClock', 'autoSkip'];
 
 /** Validate/normalise a (possibly partial or corrupt) settings object. */
 export function normaliseSettings(input) {
@@ -93,6 +94,7 @@ export function renderSettingsForm(settings, { groups = ['display', 'aids', 'tab
       bindToggle('fourColor', 'Four-colour deck', 'Blue diamonds and green clubs'),
       bindToggle('sound', 'Sound effects'),
       bindToggle('haptics', 'Vibrate on your turn', 'Phones that support it'),
+      bindToggle('autoSkip', 'Auto-skip hands after I fold', 'Practice vs bots: the rest of the hand plays instantly'),
     ));
   }
   if (groups.includes('aids')) {

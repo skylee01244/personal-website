@@ -167,12 +167,16 @@ export class Hud extends Emitter {
     const { summary: s, level: l, hero } = this.data;
     if (!l && !s) { this._renderEmpty(); this._renderDetails(); return; }
 
-    // Level & blinds
+    // Level & blinds. The big-blind ante is shown everywhere, like the live clock: "100/200 (200)" (QA-06).
+    // Phones use the compact form from a 1,000 big blind ("1.5K/3K (3K)") so the row still fits at 360 px.
     if (l) {
       setChildren(this.c.lvl.v, h('span', { class: 'hud__lvltag' }, 'Lv'), String(l.index ?? '–'));
+      const short = l.bb >= 1000;
       setChildren(this.c.blinds.v,
-        h('b', null, blinds(l)),
-        l.ante ? h('span', { class: 'hud__ante' }, ` (${ante(l)})`) : null);
+        h('span', { class: 'ph' }, h('b', null, blinds(l, { short })),
+          l.ante ? h('span', { class: 'hud__ante' }, ` (${ante(l, { short })})`) : null),
+        h('span', { class: 'dt' }, h('b', null, blinds(l)),
+          l.ante ? h('span', { class: 'hud__ante' }, ` (${ante(l)})`) : null));
     }
     this._renderNext();
 
@@ -181,11 +185,19 @@ export class Hud extends Emitter {
       setChildren(this.c.field.v, h('b', null, chips(s.playersLeft)), h('span', { class: 'hud__dim' }, '/' + chips(s.totalEntries)));
       setChildren(this.c.avg.v, h('span', { class: 'hud__avglbl' }, 'avg '), compact(s.avgStack),
         l ? h('span', { class: 'hud__avgbb' }, ` · ${bbLabel(s.avgStack, l.bb)}`) : null);
-      this.c.paid.v.textContent = s.paidPlaces ? `${chips(s.paidPlaces)} places` : '—';
+      // phones: "23 paid" next to the field (QA-06); wide: a labelled "Paid · 23 places" cell
+      setChildren(this.c.paid.v, s.paidPlaces
+        ? [h('span', { class: 'ph' }, `${chips(s.paidPlaces)} paid`), h('span', { class: 'dt' }, `${chips(s.paidPlaces)} places`)]
+        : '—');
     }
 
-    // Hero
-    if (hero && Number.isFinite(hero.stack)) {
+    // Hero. While the hero is all-in their chips are in the pot: "All-in · 66,000 in pot", not a red
+    // "0 · 0 BB · M 0" that looks like a bust (QA-18).
+    if (hero && hero.allIn) {
+      setChildren(this.c.hero.v, h('b', { class: 'hud__stack hud__allin' }, 'All-in'),
+        Number.isFinite(hero.inPot) && hero.inPot > 0 ? h('span', { class: 'hud__bb' }, ` · ${chips(hero.inPot)} in pot`) : null);
+      this.el.classList.remove('is-short');
+    } else if (hero && Number.isFinite(hero.stack)) {
       const m = Number.isFinite(hero.m) ? hero.m : mRatio(hero.stack, l, { anteType: this.opts.anteType, players: hero.tablePlayers || 9 });
       const parts = [h('b', { class: 'hud__stack' }, chips(hero.stack))];
       if (l) parts.push(h('span', { class: 'hud__bb' }, ' · ' + bbLabel(hero.stack, l.bb)));
@@ -210,8 +222,9 @@ export class Hud extends Emitter {
 
     const label = [
       l ? `Level ${l.index}, blinds ${blinds(l)}${l.ante ? ', ante ' + ante(l) : ''}` : '',
-      s ? `${s.playersLeft} of ${s.totalEntries} players left` : '',
-      hero && l ? `your stack ${chips(hero.stack)}, ${bbLabel(hero.stack, l.bb)}` : '',
+      s ? `${s.playersLeft} of ${s.totalEntries} players left${s.paidPlaces ? `, ${s.paidPlaces} paid` : ''}` : '',
+      hero && hero.allIn ? `you are all-in with ${chips(hero.inPot || 0)} in the pot`
+        : hero && l && Number.isFinite(hero.stack) ? `your stack ${chips(hero.stack)}, ${bbLabel(hero.stack, l.bb)}` : '',
       badgeText,
     ].filter(Boolean).join('; ');
     this.main.setAttribute('aria-label', `Tournament status: ${label}. Open details.`);
@@ -227,7 +240,9 @@ export class Hud extends Emitter {
       setChildren(this.details, h('p', { class: 'empty' }, 'Tournament status appears once the game starts.'));
       return;
     }
-    if (hero && Number.isFinite(hero.stack)) {
+    if (hero && hero.allIn) {
+      row('Your stack', `All-in · ${chips(hero.inPot || 0)} in the pot`, 'stat--big stat--gold stat--wide');
+    } else if (hero && Number.isFinite(hero.stack)) {
       const m = Number.isFinite(hero.m) ? hero.m : mRatio(hero.stack, l, { anteType: this.opts.anteType, players: hero.tablePlayers || 9 });
       row('Your stack', `${chips(hero.stack)}${l ? ' · ' + bbLabel(hero.stack, l.bb) : ''}`, 'stat--big stat--gold');
       if (m != null) row('M-ratio', `${mLabel(m)} · ${m < 5 ? 'red zone' : m < 10 ? 'orange zone' : m < 20 ? 'yellow zone' : 'green zone'}`, 'stat--big');

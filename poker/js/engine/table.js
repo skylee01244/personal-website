@@ -891,4 +891,70 @@ export class HoldemTable {
       complete: !h.inProgress,
     }));
   }
+
+  // -------------------------------------------------------------------------
+  // Serialisation between hands (change 0011, QA-05: resume a single-player tournament after a reload or
+  // an iOS tab eviction). Additive: nothing above depends on it.
+  // -------------------------------------------------------------------------
+
+  /**
+   * JSON-serialisable state between hands: the seats (stacks, profiles, avatars), the dead-button history
+   * (last hand's button / SB position / BB), the hand counter and the shuffling RNG's state. A table with a
+   * hand in progress is marked inProgress: true and cannot be restored (save between hands only).
+   * `lastHand` keeps the last hand's button/blind seats for display (getState() shows no button before the
+   * first hand of a restored table).
+   */
+  toJSON() {
+    const h = this._h;
+    return {
+      v: 1,
+      seatCount: this._n,
+      muckLosers: this.muckLosers,
+      handNo: this._handNo,
+      inProgress: !!(h && h.inProgress),
+      prev: this._prev ? { ...this._prev } : null,
+      nextButton: this._nextButton,
+      lastHand: h ? { button: h.button, sbSeat: h.sbSeat, bbSeat: h.bbSeat } : null,
+      seats: this._seats.map((p) => (p ? {
+        id: p.id, name: p.name, stack: p.stack, kind: p.kind, profile: p.profile,
+        avatar: p.avatar ? JSON.parse(JSON.stringify(p.avatar)) : null, seat: p.seat,
+      } : null)),
+      rng: tableRngState(this._rng),
+    };
+  }
+
+  /**
+   * Rebuild a table from toJSON() data. The next startHand() continues the dead-button rotation and the
+   * shuffle sequence exactly where the saved table left off.
+   * @param {object} data  toJSON() output
+   * @param {{ rng?: object }} [opts]  the RNG to use (default: restored from data.rng)
+   */
+  static fromJSON(data, { rng } = {}) {
+    if (!data || data.v !== 1) throw new Error('HoldemTable.fromJSON: unsupported data');
+    if (data.inProgress) throw new Error('HoldemTable.fromJSON: cannot restore a hand in progress');
+    const t = new HoldemTable({ seatCount: data.seatCount, rng: rng || tableRngRestore(data.rng), muckLosers: !!data.muckLosers });
+    (data.seats || []).forEach((p, s) => {
+      if (!p) return;
+      t.seatPlayer(s, { ...p, avatar: p.avatar ? JSON.parse(JSON.stringify(p.avatar)) : null });
+    });
+    t._handNo = Number.isInteger(data.handNo) && data.handNo >= 0 ? data.handNo : 0;
+    const pv = data.prev;
+    t._prev = pv && Number.isInteger(pv.button) && Number.isInteger(pv.bb)
+      ? { button: pv.button, sbPos: pv.sbPos, bb: pv.bb, bbId: pv.bbId ?? null } : null;
+    t._nextButton = Number.isInteger(data.nextButton) ? data.nextButton : null;
+    return t;
+  }
+}
+
+/** { seed, state } of an engine RNG (createRng: getState/setState), or null. Used by toJSON. */
+function tableRngState(rng) {
+  return rng && typeof rng.getState === 'function' ? { seed: rng.seed, state: rng.getState() } : null;
+}
+
+/** The RNG saved by tableRngState (same seed, same position in the stream). */
+function tableRngRestore(s) {
+  if (!s || s.seed === undefined || s.seed === null) return createRng();
+  const r = createRng(s.seed);
+  if (Array.isArray(s.state)) r.setState(s.state);
+  return r;
 }

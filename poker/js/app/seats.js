@@ -29,6 +29,12 @@ export const MAX_THINK_MS = 4000;
 /** A bot never acts sooner than this (ms at 1x) after its turn starts, so it does not look robotic. */
 export const MIN_THINK_GAP_MS = 300;
 
+/**
+ * The same floor for a fold (change 0011, QA-01): live players muck quickly, and at a 9-handed table the
+ * folds are most of the dead time of a hand (QA measured ~1.05 s per bot fold at 1x).
+ */
+export const FOLD_GAP_MS = 150;
+
 /** The local hero: decisions come from the UI through a LocalView (resolvePreAction, then prompt). */
 export class HumanSeat {
   /** @param {{ view: import('./local-view.js').LocalView, id?: string }} o */
@@ -65,21 +71,28 @@ export class BotSeat {
   }
 
   async getAction(view, legal, ctx = {}) {
+    // The bot's work is always the same, whatever the pace (QA-01: a skipped hand must play out exactly as
+    // a watched one): thinkTimeMs(view) then decide(view), in that order, on the same view. Only the wait
+    // that follows depends on the speed (ctx.thinkScale: 1/speed, 0 = instant or a skipped hand).
     let ms = 0;
     try { ms = Number(this.bot.thinkTimeMs ? this.bot.thinkTimeMs(view) : 0) || 0; } catch { ms = 0; }
-    const scale = Number.isFinite(ctx.thinkScale) ? ctx.thinkScale : 1;
-    // The think time overlaps the animations of the events that led to this turn (ctx.elapsedMs: a player
-    // starts thinking while the previous chips are still moving); the decision itself still comes after
-    // every observer has been shown those events. At least MIN_THINK_GAP_MS after the turn glow appears.
-    const think = Math.max(0, Math.min(MAX_THINK_MS, ms)) * scale;
-    const wait = Math.max(think - (Number(ctx.elapsedMs) || 0), MIN_THINK_GAP_MS * scale);
-    if (ctx.sleep) await ctx.sleep(wait);
+    let action;
     try {
-      return this.bot.decide(view);
+      action = this.bot.decide(view);
     } catch (err) {
       console.warn('[poker] bot decide() failed; checking/folding instead', err);
-      return safeFallback(legal);
+      action = safeFallback(legal);
     }
+    const scale = Number.isFinite(ctx.thinkScale) ? ctx.thinkScale : 1;
+    // The think time overlaps the animations of the events that led to this turn (ctx.elapsedMs: a player
+    // starts thinking while the previous chips are still moving); the action is still revealed only after
+    // every observer has been shown those events, and at least MIN_THINK_GAP_MS (FOLD_GAP_MS for a fold)
+    // after the turn glow appears.
+    const think = Math.max(0, Math.min(MAX_THINK_MS, ms)) * scale;
+    const gap = (action && action.type === 'fold' ? FOLD_GAP_MS : MIN_THINK_GAP_MS) * scale;
+    const wait = Math.max(think - (Number(ctx.elapsedMs) || 0), gap);
+    if (ctx.sleep) await ctx.sleep(wait);
+    return action;
   }
 }
 

@@ -66,7 +66,8 @@ export const FALLBACK_BLIND_LADDER = [
 ];
 
 /** Chip denomination coloured up at the break after the given level (informational only). */
-export const FALLBACK_COLOR_UPS = { 8: 100, 16: 500, 20: 1000, 24: 5000 };
+// Kept equal to structures.js COLOR_UPS (derived there from the ladder since change 0010; refreshed in 0011).
+export const FALLBACK_COLOR_UPS = { 12: 100, 16: 500, 20: 1000, 28: 5000, 32: 25000, 36: 100000 };
 
 const SOURCES = [
   'https://somuchpoker.com/events-calendar/ip/2027/infinity-poker-incheon-2027-schedule-venue-and-event-guide',

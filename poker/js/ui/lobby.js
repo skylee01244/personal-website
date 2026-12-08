@@ -72,17 +72,32 @@ export function estimatePool(preset, fieldSize) {
   return { pool, paid, entries };
 }
 
+/**
+ * The card's badge (QA-22): a festival preset is never wholly "Estimated" (its stack, buy-in, GTD and schedule
+ * are published), so a preset with any estimated item is "Partly estimated", and the badge's title lists what
+ * is official and what is estimated. The per-item marks (amber "~" values, the note line) stay.
+ */
 function presetBadge(p) {
-  if (isSngPreset(p)) return { cls: 'badge--practice', text: 'Practice' };
-  const e = p.estimated || {};
-  if (e.levelMinutes || e.structure || e.seats || e.startingStack) return { cls: 'badge--est', text: 'Estimated' };
-  return { cls: 'badge--off', text: 'Official' };
+  if (isSngPreset(p)) return { cls: 'badge--practice', text: 'Practice', title: 'A practice format, not a festival event' };
+  const est = estimatedList(p);
+  const off = officialList(p);
+  if (est.length) {
+    return { cls: 'badge--est', text: 'Partly estimated', title: `${off.length ? `Official: ${off.join(', ')}. ` : ''}Estimated: ${est.join(', ')}.` };
+  }
+  return { cls: 'badge--off', text: 'Official', title: off.length ? `Official: ${off.join(', ')}.` : 'Official' };
 }
 
 function estimatedList(p) {
   const e = p.estimated || {};
   return [e.levelMinutes && 'level length', e.structure && 'blind ladder', e.seats && 'table size',
     e.startingStack && 'starting bag', e.startLevel && 'start level'].filter(Boolean);
+}
+
+function officialList(p) {
+  const o = p.official || {};
+  const e = p.estimated || {};
+  return [o.startingStack && !e.startingStack && 'stack', o.buyIn && 'buy-in', o.gtd && 'GTD', o.schedule && 'schedule',
+    o.levelMinutes && !e.levelMinutes && 'level length'].filter(Boolean);
 }
 
 function topbar(title, onBack, extra) {
@@ -201,11 +216,13 @@ class GameOptions extends Emitter {
 
   _paceOptions() {
     const lm = this.preset?.levelMinutes || 20;
+    const live = liveHandsPerLevel(lm);
     return [
-      { value: 'live', label: 'Live pace', sub: `${liveHandsPerLevel(lm)} hands/level` },
-      { value: 'fast', label: 'Fast', sub: `${FAST_HANDS_PER_LEVEL} hands/level` },
+      { value: 'live', label: 'Live pace', sub: `${live} hands/level` },
+      // QA-22: with short levels (the 10-minute SNG) "Fast" is the same 5 hands/level as live: offer it once
+      live !== FAST_HANDS_PER_LEVEL ? { value: 'fast', label: 'Fast', sub: `${FAST_HANDS_PER_LEVEL} hands/level` } : null,
       { value: 'clock', label: 'Real clock', sub: `${lm} min/level` },
-    ];
+    ].filter(Boolean);
   }
 
   _renderPresets() {
@@ -223,7 +240,7 @@ class GameOptions extends Emitter {
       },
       h('span', { class: 'preset__top' },
         h('span', { class: 'preset__event', title: p.event || '' }, String(p.event || '').replace(/^Event (#\d+) (.+)$/, '$2 $1')),
-        h('span', { class: `badge ${b.cls}` }, b.text)),
+        h('span', { class: `badge ${b.cls}`, title: b.title || null }, b.text)),
       h('span', { class: 'preset__name', title: p.name }, presetTitle(p)),
       h('span', { class: 'preset__stats' },
         stat(p.survivorRate ? 'Avg bag' : 'Stack', `${e.startingStack ? '~' : ''}${chips(p.startingStack)}`, e.startingStack),
@@ -259,7 +276,9 @@ class GameOptions extends Emitter {
     this.seats.setValue(this.v.seatCount);
     this.format.setValue(this.v.format);
     this.field.setValue(this.v.fieldSize);
-    this.pace.setOptions(this._paceOptions(), this.v.paceMode);
+    const paces = this._paceOptions();
+    if (!paces.some((o) => o.value === this.v.paceMode)) this.v.paceMode = 'live'; // "Fast" folded into "Live"
+    this.pace.setOptions(paces, this.v.paceMode);
     this.difficulty.setValue(this.v.difficulty);
     this.style.setValue(this.v.style);
     this.fieldRow.hidden = this.v.format !== 'mtt';
@@ -378,6 +397,8 @@ export class Lobby extends Emitter {
       wrap: null, done: h('p', { class: 'countdown__done', hidden: true }, 'Shuffle up and deal — the event is under way!'),
     };
     const unit = (b, label) => h('span', { class: 'countdown__unit' }, b, h('small', null, label));
+    // QA-05: "Resume tournament" card, filled by setResume() when a saved single-player game exists
+    this.resumeEl = h('section', { class: 'resume', hidden: true, 'aria-label': 'Saved tournament' });
     this.cd.wrap = h('div', { class: 'countdown__units', role: 'timer', 'aria-live': 'off' }, unit(this.cd.d, 'days'), unit(this.cd.hrs, 'hours'), unit(this.cd.m, 'min'));
 
     const home = h('div', { class: 'home' },
@@ -396,11 +417,41 @@ export class Lobby extends Emitter {
             h('span', { class: 'dot', 'aria-hidden': 'true' }, '·'),
             h('span', { html: iconSvg('pin', { size: 15 }) }), ' Paradise City'))),
       h('nav', { class: 'modes', 'aria-label': 'Choose a mode' },
+        this.resumeEl,
         mode('single', 'spade', 'Tournament practice', 'Solo vs bots · the exact SC format', true),
         mode('host', 'users', 'Play with friends — Host', 'Create a room, add bots, share the link'),
         mode('join', 'join', 'Join friends', 'Enter a room code from the host')),
       h('p', { class: 'home__foot' }, 'Blind ladder and level times are estimates until the official structure is published.'));
     setChildren(this.screens.home, h('div', { class: 'screen__scroll' }, home));
+  }
+
+  /**
+   * QA-05: show (info) or hide (null) the "Resume tournament" card on the home screen.
+   * info = { title (preset name), detail ("Level 3, 41 players left, your stack 41,200"), ago ("saved 5 min ago") }.
+   * Tapping it resolves showHome() with 'resume'; "Discard" emits 'discard' (main.js confirms and clears).
+   */
+  setResume(info) {
+    if (!info) {
+      this.resumeEl.hidden = true;
+      this.resumeEl.replaceChildren();
+      return;
+    }
+    const label = `Resume tournament${info.detail ? ` (${info.detail})` : ''}`;
+    setChildren(this.resumeEl,
+      h('button', {
+        type: 'button', class: 'mode mode--primary mode--resume', dataset: { mode: 'resume' }, 'aria-label': label,
+        onclick: () => this._chooseMode('resume'),
+      },
+      h('span', { class: 'mode__icon', html: iconSvg('history', { size: 26 }) }),
+      h('span', { class: 'mode__text' },
+        h('span', { class: 'mode__title' }, 'Resume tournament'),
+        h('span', { class: 'mode__sub' }, info.detail || info.title || ''),
+        h('span', { class: 'resume__meta' }, [info.title, info.ago].filter(Boolean).join(' · '))),
+      h('span', { class: 'mode__chev', html: iconSvg('chevron', { size: 20 }) })),
+      h('div', { class: 'resume__foot' },
+        h('span', { class: 'resume__note' }, 'Starting a new tournament replaces it.'),
+        h('button', { type: 'button', class: 'btn btn--ghost btn--sm resume__discard', onclick: () => this.emit('discard') }, 'Discard')));
+    this.resumeEl.hidden = false;
   }
 
   _tickCountdown() {
@@ -433,7 +484,10 @@ export class Lobby extends Emitter {
       setChildren(summary, h('b', null, opts.preset ? presetShortName(opts.preset) : 'Choose an event'), h('span', null, opts.details()));
       start.disabled = !opts.preset;
     };
-    opts.on('change', updateSummary);
+    // QA-19: every change is remembered at once (Back or a reload no longer loses it), not only on Start
+    const persist = () => { this.saved.single = opts.value; saveJSON(SETUP_KEY, this.saved); };
+    opts.on('change', () => { updateSummary(); persist(); });
+    name.addEventListener('input', () => this.settings.set({ playerName: name.value.trim().slice(0, 16) }));
     updateSummary();
 
     const back = () => {
@@ -528,6 +582,7 @@ export class Lobby extends Emitter {
     });
     const name = h('input', { class: 'input', id: 'host-name', maxlength: '16', autocomplete: 'nickname', placeholder: 'Host', spellcheck: 'false' });
     name.addEventListener('change', () => this.settings.set({ playerName: name.value.trim().slice(0, 16) }));
+    name.addEventListener('input', () => this.settings.set({ playerName: name.value.trim().slice(0, 16) })); // QA-19
     H.name = name;
     const summary = h('p', { class: 'foot__summary' });
     const start = h('button', { type: 'button', class: 'btn btn--gold btn--lg foot__go' }, 'Start game');
@@ -545,7 +600,14 @@ export class Lobby extends Emitter {
         turnTimer: { ms: timer.value, bankMs: bank.value },
       });
     };
-    H.changed = () => H.handlers.onChange?.(H.getConfig());
+    // QA-19: the host's choices (event, table, pace, bots, timer) are remembered on every change too
+    H.persist = () => {
+      this.saved.host = opts.value;
+      this.saved.hostBots = bots.value;
+      this.saved.hostTimer = { ms: timer.value, bankMs: bank.value };
+      saveJSON(SETUP_KEY, this.saved);
+    };
+    H.changed = () => { H.persist(); H.handlers.onChange?.(H.getConfig()); };
     H.refresh = () => {
       bots.setBounds(0, H.maxBots());
       const humans = H.humans();

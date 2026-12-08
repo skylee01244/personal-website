@@ -495,4 +495,129 @@ export class TournamentDirector {
       levelIndex: s.levelIndex, payouts: this.payouts(), isBubble: s.isBubble, isFinalTable: s.isFinalTable,
     };
   }
+
+  // -------------------------------------------------------------------------
+  // Serialisation (change 0011, QA-05: resume a single-player tournament after a reload). Additive.
+  // -------------------------------------------------------------------------
+
+  /**
+   * JSON-serialisable state: preset id, mode, pace, the level ladder as played (copied, so a later change
+   * to structures.js cannot shift a saved game), the level cursor and hand counters, every known player,
+   * the finishers, the milestones, the payouts, the simulated field (players + chips) and both RNG states
+   * (the director's and the field's). Clock pace: the time left in the current level (the clock does not
+   * run while the game is closed).
+   * @param {{ now?: number }} [opts]  wall-clock ms, for the clock pace
+   */
+  toJSON({ now = 0 } = {}) {
+    let clock = null;
+    if (this.pace.mode === 'clock') {
+      const started = this._levelEndsAt !== null;
+      const ms = started ? this.msUntilNextLevel(now) : null;
+      clock = { started, ladderEnded: this._levelEndsAt === Infinity, msLeft: Number.isFinite(ms) ? ms : null };
+    }
+    return {
+      v: 1,
+      preset: this.preset.id,
+      mode: this.mode,
+      seatCount: this.seatCount,
+      heroId: this.heroId,
+      pace: { ...this.pace },
+      levels: this._levels.map((l) => ({ ...l })),
+      cursor: this._cursor,
+      levelIndex: this._levelIndex,
+      handsThisLevel: this._handsThisLevel,
+      handsPlayed: this._handsPlayed,
+      fieldSizeOpt: this._fieldSizeOpt ?? null,
+      clock,
+      registered: this._registered,
+      ended: this._ended,
+      known: [...this._known.values()].map((k) => ({ ...k })),
+      finishers: this._finishers.map((f) => ({ ...f })),
+      finishedIds: [...this._finishedIds],
+      usedNames: [...this._usedNames],
+      nextId: this._nextId,
+      bubbleEmitted: this._bubbleEmitted,
+      itmEmitted: this._itmEmitted,
+      finalTable: this._finalTable,
+      fieldBusts: this._fieldBusts,
+      playersLeft: this.playersLeft ?? null,
+      totalEntries: this.totalEntries ?? null,
+      totalChips: this.totalChips ?? null,
+      prizePool: this.prizePool ?? null,
+      paidPlaces: this.paidPlaces ?? null,
+      payouts: (this._payouts || []).map((p) => ({ ...p })),
+      field: this._field ? { players: this._field.players, chips: this._field.chips } : null,
+      rng: tdRngState(this.rng),
+      fieldRng: this._fieldRng === this.rng ? 'same' : tdRngState(this._fieldRng),
+    };
+  }
+
+  /**
+   * Rebuild a director from toJSON() data: the same level, counters, field, standings and RNG streams.
+   * @param {object} data  toJSON() output
+   * @param {{ now?: number, makeRng?: (saved: { seed, state }) => object }} [opts]
+   *   now: wall-clock ms (clock pace: the saved time left starts counting now);
+   *   makeRng: rebuilds a saved RNG (default: createRng(seed) + setState(state))
+   */
+  static fromJSON(data, { now = 0, makeRng = tdRngRestore } = {}) {
+    if (!data || data.v !== 1) throw new Error('TournamentDirector.fromJSON: unsupported data');
+    const rng = makeRng(data.rng);
+    const td = new TournamentDirector({
+      preset: data.preset, seatCount: data.seatCount, mode: data.mode, heroId: data.heroId ?? null,
+      fieldSize: data.fieldSizeOpt ?? undefined,
+      pace: { mode: data.pace.mode, handsPerLevel: data.pace.handsPerLevel ?? undefined, handsPerHour: data.pace.handsPerHour },
+      rng,
+    });
+    // the constructor forked the field stream: put both streams back where they were
+    if (data.rng && Array.isArray(data.rng.state)) td.rng.setState(data.rng.state);
+    td._fieldRng = data.fieldRng === 'same' ? td.rng : makeRng(data.fieldRng);
+    if (!Array.isArray(data.levels) || !data.levels.length) throw new Error('TournamentDirector.fromJSON: no levels');
+    td._levels = data.levels.map((l) => ({ ...l }));
+    if (!(data.cursor >= 0 && data.cursor < td._levels.length) || td._levels[data.cursor].isBreak) throw new Error('TournamentDirector.fromJSON: bad level cursor');
+    td._cursor = data.cursor;
+    td._levelIndex = data.levelIndex | 0;
+    td._handsThisLevel = data.handsThisLevel | 0;
+    td._handsPlayed = data.handsPlayed | 0;
+    td._registered = !!data.registered;
+    td._ended = !!data.ended;
+    td._known = new Map((data.known || []).map((k) => [k.id, { ...k }]));
+    td._finishers = (data.finishers || []).map((f) => ({ ...f }));
+    td._finishedIds = new Set(data.finishedIds || []);
+    td._usedNames = new Set(data.usedNames || []);
+    td._nextId = Number.isInteger(data.nextId) ? data.nextId : 1;
+    td._bubbleEmitted = !!data.bubbleEmitted;
+    td._itmEmitted = !!data.itmEmitted;
+    td._finalTable = !!data.finalTable;
+    td._fieldBusts = data.fieldBusts | 0;
+    if (td._registered) {
+      td.playersLeft = data.playersLeft;
+      td.totalEntries = data.totalEntries;
+      td.totalChips = data.totalChips;
+      td.prizePool = data.prizePool;
+      td.paidPlaces = data.paidPlaces;
+      td._payouts = (data.payouts || []).map((p) => ({ ...p }));
+      const f = data.field || { players: 0, chips: 0 };
+      td._field = new FieldModel({ players: f.players, chips: f.chips, rng: td._fieldRng });
+    }
+    if (data.clock && td.pace.mode === 'clock') {
+      td._pausedAt = null;
+      if (!data.clock.started) td._levelEndsAt = null;
+      else if (data.clock.ladderEnded) td._levelEndsAt = Infinity;
+      else td._levelEndsAt = now + Math.max(0, Number(data.clock.msLeft) || 0);
+    }
+    return td;
+  }
+}
+
+/** { seed, state } of an engine RNG (createRng: getState/setState), or null. Used by toJSON. */
+function tdRngState(rng) {
+  return rng && typeof rng.getState === 'function' ? { seed: rng.seed, state: rng.getState() } : null;
+}
+
+/** The RNG saved by tdRngState (same seed, same position in the stream). */
+function tdRngRestore(s) {
+  if (!s || s.seed === undefined || s.seed === null) return createRng();
+  const r = createRng(s.seed);
+  if (Array.isArray(s.state)) r.setState(s.state);
+  return r;
 }

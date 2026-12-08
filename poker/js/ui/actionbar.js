@@ -52,13 +52,15 @@ export class ActionBar extends Emitter {
 
   /**
    * Ask the hero for an action. Resolves with a contract Action, or null if cancelPrompt() is called.
-   * ctx: { street: 'preflop'|'flop'|'turn'|'river', pot?, bb?, heroStack?, toCall?, deadline? (ms epoch), totalMs? }
+   * ctx: { street: 'preflop'|'flop'|'turn'|'river', pot?, bb?, heroStack?, toCall?, deadline? (ms epoch), totalMs?,
+   *        unit? (smallest chip in play: sizes are whole chips), limpers? (preflop limpers: iso-raise sizes) }
    * Missing ctx values fall back to the LegalActions fields (pot, bigBlind, stack, callAmount).
    * Note: prompt() discards any pre-action. Call resolvePreAction(legal) first if you want to honour it.
    */
   prompt(legal, ctx = {}) {
     if (this._resolve) this._finish(null, true);
     this._legal = legal;
+    this._sz = null;
     this._ctx = {
       ...ctx,
       street: ctx.street || 'preflop',
@@ -93,13 +95,32 @@ export class ActionBar extends Emitter {
   showPreActions({ toCall = 0 } = {}) {
     if (this._resolve) return;
     this._preInfo = { toCall };
-    if (this._pre?.type === 'check' && toCall > 0) this._pre = null;
-    if (this._pre?.type === 'call' && this._pre.amount !== toCall) this._pre = null;
+    // A selected "Check" (a bet came in) or "Call X" (the amount changed) no longer applies. It is cleared,
+    // visibly (the button flashes and screen readers hear why), never silently (QA-11).
+    let dropped = null;
+    if (this._pre?.type === 'check' && toCall > 0) dropped = `Check cancelled: ${chips(toCall)} to call now`;
+    else if (this._pre?.type === 'call' && this._pre.amount !== toCall) {
+      dropped = `Call ${chips(this._pre.amount)} cancelled: ${toCall > 0 ? `${chips(toCall)} to call now` : 'nothing to call now'}`;
+    }
+    if (dropped) {
+      this._pre = null;
+      this._flashPre(this.pre.check);
+      this._announce(dropped);
+      this.emit('preaction', null);
+    }
     this.pre.checkfold._lab.textContent = toCall > 0 ? 'Fold' : 'Check/Fold';
     this.pre.check._lab.textContent = toCall > 0 ? `Call ${chips(toCall)}` : 'Check';
     this.pre.callany._lab.textContent = 'Call any';
     this._syncPre();
     this._setState('pre');
+  }
+
+  _flashPre(b) {
+    b.classList.remove('is-changed');
+    void b.offsetWidth; // restart the animation
+    b.classList.add('is-changed');
+    clearTimeout(b._flashT);
+    b._flashT = setTimeout(() => b.classList.remove('is-changed'), 900);
   }
 
   /** Currently selected pre-action: { type:'checkfold'|'check'|'call'|'callany', amount? } or null. */
@@ -133,32 +154,75 @@ export class ActionBar extends Emitter {
     }
   }
 
-  /** Idle state with an optional message ("Waiting for the next hand…"). Clears any pre-action. */
-  setIdle(text = '') {
+  /**
+   * Idle state with an optional message ("Waiting for the next hand…"). Clears any pre-action.
+   * opts.action = { label, onClick, title? }: a prominent button next to the message, e.g. "Skip ⏭" after the
+   * hero folds (QA-01). It acts once (then disables itself); a later setIdle() replaces or removes it.
+   * Desktop: the S key presses it.
+   */
+  setIdle(text = '', { action = null } = {}) {
     if (this._resolve) this._finish(null);
     this._pre = null;
     this._syncPre();
-    this.idleEl.textContent = text;
+    this._setIdleContent(text, action);
     this._setState('idle');
+  }
+
+  /** The idle message (and optional button) without changing the state. */
+  _setIdleContent(text = '', action = null) {
+    this.idleText.textContent = text;
+    this._idleAction = action && typeof action.onClick === 'function' ? action : null;
+    const b = this.idleBtn;
+    if (this._idleAction) {
+      b._lab.textContent = action.label || 'Skip';
+      b.title = action.title || '';
+      b.setAttribute('aria-label', action.title || action.label || 'Skip');
+      b.disabled = false;
+      b.hidden = false;
+    } else {
+      b.hidden = true;
+    }
+    this.idleEl.classList.toggle('has-action', !!this._idleAction);
+  }
+
+  /** Press the idle action button (tap, click or the S key). */
+  _pressIdle() {
+    const a = this._idleAction;
+    if (!a || this.idleBtn.hidden || this.idleBtn.disabled) return;
+    this._idleAction = null;
+    this.idleBtn.disabled = true;
+    try { a.onClick(); } catch (err) { console.error(err); }
   }
 
   /** Open the bet sheet (only while prompting and when betting/raising is legal). */
   openSizing(amount) {
     const L = this._legal;
     if (!this._resolve || !B.canAggress(L)) return;
-    this._sizes = B.quickSizes(L, { street: this._ctx.street });
+    const sizeOpts = this._sizeOpts();
+    // The sizing controls work in whole chips (QA-02): the slider's low end is the smallest legal multiple
+    // of the chip unit; the real minimum still applies to typed amounts.
+    this._sz = B.sizingLegal(L, sizeOpts.unit);
+    this._sizes = B.quickSizes(L, sizeOpts);
     this.sChips.replaceChildren(...this._sizes.map((s, i) => h('button', {
       type: 'button', class: `qchip${s.id === 'allin' ? ' qchip--allin' : ''}`, title: s.title,
       'aria-pressed': 'false', dataset: { id: s.id }, disabled: (s.capped && s.id !== 'allin') || null,
       onclick: () => this._setAmount(s.amount),
     }, h('span', { class: 'qchip__label' }, s.label), h('kbd', { class: 'qchip__kbd', 'aria-hidden': 'true' }, String(i + 1)))));
-    const min = L.minRaiseTo;
+    const min = this._sz.minRaiseTo;
     const max = L.maxRaiseTo;
     this.sMin.textContent = chips(Math.min(min, max));
     this.sMax.textContent = chips(max);
     this.sRange.disabled = min >= max;
     this._setState('size');
-    this._setAmount(amount ?? B.defaultSize(L, { street: this._ctx.street }));
+    this._setAmount(amount ?? B.defaultSize(L, sizeOpts));
+  }
+
+  /** Quick-size options from the prompt context: street, limpers (iso-raise sizes), unit (smallest chip). */
+  _sizeOpts() {
+    const c = this._ctx || {};
+    const unit = Number.isFinite(c.unit) && c.unit > 1 ? Math.round(c.unit) : 1;
+    const limpers = Number.isFinite(c.limpers) && c.limpers > 0 ? Math.floor(c.limpers) : 0;
+    return { street: c.street, limpers, unit };
   }
 
   closeSizing() {
@@ -216,7 +280,14 @@ export class ActionBar extends Emitter {
     this.preEl = h('div', { class: 'actionbar__pre', role: 'group', 'aria-label': 'Pre-select your next action' },
       this.pre.checkfold, this.pre.check, this.pre.callany);
 
-    this.idleEl = h('div', { class: 'actionbar__idle' });
+    this.idleText = h('span', { class: 'actionbar__idletext' });
+    const skipLab = h('span', { class: 'actionbar__skiplab' });
+    this.idleBtn = h('button', {
+      type: 'button', class: 'btn btn--gold actionbar__skip', hidden: true, onclick: () => this._pressIdle(),
+    }, skipLab, h('span', { class: 'actionbar__skipico', 'aria-hidden': 'true', html: iconSvg('skip', { size: 20 }) }),
+    h('kbd', { class: 'act__kbd', 'aria-hidden': 'true' }, 'S'));
+    this.idleBtn._lab = skipLab;
+    this.idleEl = h('div', { class: 'actionbar__idle' }, this.idleText, this.idleBtn);
     this.timerFill = h('i');
     this.timerEl = h('div', { class: 'actionbar__timer', 'aria-hidden': 'true' }, this.timerFill);
     this.el = h('div', { class: 'actionbar', dataset: { state: 'idle' }, role: 'region', 'aria-label': 'Your actions' },
@@ -248,10 +319,10 @@ export class ActionBar extends Emitter {
         stepBtn(1)));
 
     this.sRange.addEventListener('input', () => {
-      const L = this._legal;
+      const L = this._sz || this._legal;
       if (!L) return;
       const raw = B.amountFromSlider(Number(this.sRange.value) / 1000, L.minRaiseTo, L.maxRaiseTo);
-      this._setAmount(B.snapTo(raw, L), 'range');
+      this._setAmount(B.snapTo(raw, L, B.sizingStep(this._ctx.bb, this._sizeOpts().unit)), 'range');
     });
     this.sInput.addEventListener('input', () => {
       const L = this._legal;
@@ -325,7 +396,8 @@ export class ActionBar extends Emitter {
     if (!L) return;
     this._amount = v;
     const bigBlind = this._ctx.bb;
-    if (from !== 'range') this.sRange.value = String(Math.round(B.sliderFromAmount(v, L.minRaiseTo, L.maxRaiseTo) * 1000));
+    const S = this._sz || L;
+    if (from !== 'range') this.sRange.value = String(Math.round(B.sliderFromAmount(v, S.minRaiseTo, S.maxRaiseTo) * 1000));
     this.sRange.style.setProperty('--fill', `${Number(this.sRange.value) / 10}%`);
     if (from !== 'input') this.sInput.value = chips(v);
     this.sBB.textContent = bbLabel(v, bigBlind);
@@ -337,7 +409,8 @@ export class ActionBar extends Emitter {
     this.btnConfirm.classList.toggle('is-allin', allIn);
     this.sheetEl.classList.toggle('is-allin', allIn);
     const adds = Math.max(0, v - (L.myBet || 0));
-    this.sPot.textContent = `Pot ${chips(this._ctx.pot)}`;
+    // "Total pot": everything in play, street bets included (QA-07). The felt shows "Pot X · total Y".
+    this.sPot.textContent = `Total pot ${chips(this._ctx.pot)}`;
     this.sPct.textContent = L.stack > 0 ? `${pct(Math.min(1, adds / L.stack))} of stack` : '';
     for (const b of this.sChips.children) {
       const s = this._sizes.find((x) => x.id === b.dataset.id);
@@ -347,9 +420,10 @@ export class ActionBar extends Emitter {
   }
 
   _nudge(dir, big) {
-    const L = this._legal;
+    const L = this._sz || this._legal;
     if (!L || this.state !== 'size') return;
-    const delta = big ? B.bigStep(this._ctx.bb) : B.sizingStep(this._ctx.bb);
+    const unit = this._sizeOpts().unit;
+    const delta = big ? B.bigStep(this._ctx.bb, unit) : B.sizingStep(this._ctx.bb, unit);
     this._setAmount(B.stepAmount(this._amount, dir * delta, L));
   }
 
@@ -410,10 +484,11 @@ export class ActionBar extends Emitter {
     this._stopTimer();
     if (!silent) {
       if (document.activeElement && this.el.parentElement?.contains(document.activeElement)) document.activeElement.blur?.();
-      this.idleEl.textContent = '';
+      this._setIdleContent('');
       this._setState('idle');
     }
     this._legal = null;
+    this._sz = null;
     if (action) this.emit('action', action);
     resolve?.(action);
   }
@@ -465,8 +540,17 @@ export class ActionBar extends Emitter {
   // ---------------------------------------------------------------- keyboard
 
   _onKey(e) {
-    if (!this.opts.keyboard || !this._resolve || this._isBlocked()) return;
+    if (!this.opts.keyboard || this._isBlocked()) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!this._resolve) {
+      // idle: S presses the "Skip" button when it is offered
+      const tag = e.target && e.target.tagName;
+      if (this.state === 'idle' && this._idleAction && (e.key === 's' || e.key === 'S') && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        e.preventDefault();
+        this._pressIdle();
+      }
+      return;
+    }
     const t = e.target;
     const typing = t && ((t.tagName === 'INPUT' && t.type !== 'range' && t.type !== 'checkbox') || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     const key = e.key;
@@ -485,7 +569,7 @@ export class ActionBar extends Emitter {
       }
       if (key === 'PageUp' || key === 'PageDown') {
         e.preventDefault();
-        const L = this._legal;
+        const L = this._sz || this._legal;
         this._setAmount(B.stepAmount(this._amount, (key === 'PageUp' ? 1 : -1) * 5 * this._ctx.bb, L));
         return;
       }

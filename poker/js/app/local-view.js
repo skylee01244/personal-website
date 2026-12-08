@@ -12,6 +12,8 @@
 // State it tracks from events alone (enough for the pre-action toggles and a live hero stack in the HUD):
 // street bets, the current bet, stacks, who is dealt in / folded / all-in.
 
+import { chipUnitFor } from '../config/structures.js';
+
 const INSTANT = 0;
 
 export class LocalView {
@@ -21,12 +23,19 @@ export class LocalView {
    * @param {object} [o.renderer] TableRenderer (or a stub); null = no table drawing
    * @param {(view) => object} [o.advise]  adviseHero(view) for the Coach hint
    * @param {{ heroTurn?(): void, heroTurnEnd?(): void }} [o.alerts]  e.g. a tab-title flash
+   * @param {() => any} [o.onSkip]  single player only (QA-01): ask the controller to fast-forward the rest of
+   *   the hand (GameController#skipHand, which calls fastForward() back). When set, a "Skip" button is offered
+   *   once the hero has folded or is all-in with no decisions left, and the "Auto-skip hands after I fold"
+   *   setting skips automatically. Not set for multiplayer (the host's speed governs).
    */
-  constructor({ ui, renderer = null, advise = null, alerts = null } = {}) {
+  constructor({ ui, renderer = null, advise = null, alerts = null, onSkip = null } = {}) {
     this.ui = ui;
     this.renderer = renderer;
     this.advise = advise;
     this.alerts = alerts;
+    this.onSkip = typeof onSkip === 'function' ? onSkip : null;
+    this._ff = false;          // fast-forwarding the rest of this hand (until the next handStart)
+    this.skips = 0;            // diagnostics (tests, e2e)
     this.seat = null;
     this.heroId = null;
     this.heroName = null;
@@ -71,10 +80,15 @@ export class LocalView {
     this._showAdvice();
     try { this.alerts?.heroTurn?.(); } catch { /* cosmetic */ }
     if (Number.isFinite(deadline) && this.renderer) this.renderer.setTurn(this.seat, { deadline, total: totalMs });
+    const street = (view && view.street) || this.st.street || 'preflop';
+    const level = this.st.level || (view ? { sb: view.smallBlind, bb: view.bigBlind, ante: view.ante } : null);
     const ctx = {
-      street: (view && view.street) || this.st.street || 'preflop',
+      street,
       pot: legal.pot, bb: legal.bigBlind, heroStack: legal.stack, toCall: legal.callAmount,
       level: this.st.level || undefined, deadline, totalMs,
+      // QA-02: bet sizes in whole chips; QA-21: +1 BB per limper on the iso-raise presets
+      unit: chipUnitFor(level || { bb: legal.bigBlind }),
+      limpers: street === 'preflop' && !this.st.raisedPre ? this.st.limpers : 0,
     };
     try {
       return await ab.prompt(legal, ctx);
@@ -92,12 +106,43 @@ export class LocalView {
 
   get isPrompting() { return this._prompting; }
 
+  /**
+   * QA-01: play the rest of this hand (and its tournament events) at instant speed. Called by the controller
+   * (skipHand). Only the presentation changes: the controller makes the same decisions, without the waits.
+   * Normal speed comes back at the next hand's deal.
+   */
+  fastForward() {
+    if (this._ff || this._destroyed) return;
+    this._ff = true;
+    this.skips += 1;
+    const r = this.renderer;
+    if (r) {
+      try { r.setSpeed(0); } catch { /* cosmetic */ }
+      try { r.anim?.finishAll?.(); } catch { /* cosmetic */ } // the animation in flight ends now
+    }
+    const ab = this.ui.actionbar;
+    if (ab && ab.state === 'idle') ab.setIdle('Skipping to the next hand…');
+  }
+
+  get fastForwarding() { return this._ff; }
+
+  /** A Skip button for the idle bar, when skipping is possible and worth it (not at instant speed). */
+  _skipOpt() {
+    if (!this.onSkip || this._ff || this._settingSpeed() === INSTANT) return {};
+    return { action: { label: 'Skip', title: 'Skip to the next hand (the rest of this hand plays instantly)', onClick: () => this._skip() } };
+  }
+
+  _skip() {
+    if (!this.onSkip || this._ff || this._destroyed) return;
+    try { this.onSkip(); } catch (err) { console.error('[poker] skip failed', err); }
+  }
+
   /** Settings changed mid-game: renderer options now, coach hint now if switched on during a decision. */
   applySettings(s, changed = []) {
     if (!s) return;
     const r = this.renderer;
     if (r) {
-      if (changed.includes('animSpeed')) r.setSpeed(speedOf(s));
+      if (changed.includes('animSpeed') && !this._ff) r.setSpeed(speedOf(s)); // while skipping: at the next hand
       if (changed.includes('fourColor') || changed.includes('sound')) r.setOptions({ fourColor: !!s.fourColor, sound: !!s.sound });
     }
     if (changed.includes('showHints') && s.showHints && this._prompting) this._showAdvice();
@@ -116,8 +161,8 @@ export class LocalView {
   _reset(n) {
     this.n = n;
     this.st = {
-      street: 'idle', curBet: 0, level: null, runout: false,
-      stacks: new Array(n).fill(0), bets: new Array(n).fill(0), occ: new Array(n).fill(false),
+      street: 'idle', curBet: 0, level: null, runout: false, limpers: 0, raisedPre: false,
+      stacks: new Array(n).fill(0), bets: new Array(n).fill(0), occ: new Array(n).fill(false), totalIn: new Array(n).fill(0),
       inHand: new Array(n).fill(false), folded: new Array(n).fill(false), allIn: new Array(n).fill(false),
     };
   }
@@ -128,7 +173,12 @@ export class LocalView {
     try { this.ui.actionbar.setHoleCards?.(this._heroCards, { fourColor }); } catch (err) { console.warn(err); }
   }
 
+  /** The animation speed in use (0 while fast-forwarding a skipped hand). */
   _speed() {
+    return this._ff ? INSTANT : this._settingSpeed();
+  }
+
+  _settingSpeed() {
     const v = this.ui?.settings?.value?.('animSpeed');
     return Number.isFinite(v) ? v : 1;
   }
@@ -157,11 +207,24 @@ export class LocalView {
     this.ui.actionbar.showPreActions({ toCall: this._heroToCall() });
   }
 
-  _heroHud() {
+  /**
+   * The hero object for the HUD: { stack, tablePlayers }, or while the hero is all-in in a hand
+   * { stack: 0, allIn: true, inPot, tablePlayers } so the HUD reads "All-in · 66,000 in pot" (QA-18).
+   */
+  _heroInfo() {
     const h = this.seat;
-    if (h == null || !this.st.occ[h]) return;
-    const tablePlayers = this.st.occ.filter(Boolean).length;
-    this.ui.hud?.setHero?.({ stack: this.st.stacks[h], tablePlayers });
+    const st = this.st;
+    if (h == null || !st.occ[h]) return undefined;
+    const tablePlayers = st.occ.filter(Boolean).length;
+    if (st.allIn[h] && st.inHand[h] && !st.folded[h] && st.street !== 'idle' && st.stacks[h] === 0) {
+      return { stack: 0, allIn: true, inPot: st.totalIn[h], tablePlayers };
+    }
+    return { stack: st.stacks[h], tablePlayers };
+  }
+
+  _heroHud() {
+    const hero = this._heroInfo();
+    if (hero) this.ui.hud?.setHero?.(hero);
   }
 
   /** Update the tracked table state from one engine event. */
@@ -170,11 +233,13 @@ export class LocalView {
     switch (e.t) {
       case 'handStart': {
         st.street = 'preflop'; st.curBet = 0; st.runout = false; st.level = e.level || st.level;
-        st.bets.fill(0); st.inHand.fill(false); st.folded.fill(false); st.allIn.fill(false);
+        st.limpers = 0; st.raisedPre = false;
+        st.bets.fill(0); st.inHand.fill(false); st.folded.fill(false); st.allIn.fill(false); st.totalIn.fill(0);
         for (const p of e.seats || []) { st.occ[p.seat] = true; st.stacks[p.seat] = p.stack; st.inHand[p.seat] = true; }
         break;
       }
       case 'post':
+        st.totalIn[e.seat] += e.amount || 0;
         st.stacks[e.seat] = e.stack;
         if (e.kind !== 'ante') st.bets[e.seat] = e.bet;
         if (e.allIn) st.allIn[e.seat] = true;
@@ -184,6 +249,13 @@ export class LocalView {
         if (st.level) st.curBet = Math.max(st.curBet, st.level.bb || 0);
         break;
       case 'act':
+        // Limpers (QA-21): preflop calls of the big blind before anyone raised (the SB completing counts).
+        if (st.street === 'preflop' && !st.raisedPre) {
+          const bb = (st.level && st.level.bb) || st.curBet;
+          if (e.action === 'call' && st.curBet <= bb) st.limpers += 1;
+          else if (e.action !== 'fold' && e.action !== 'check' && e.to > bb) st.raisedPre = true;
+        }
+        st.totalIn[e.seat] += e.amount || 0;
         st.stacks[e.seat] = e.stack;
         if (e.action === 'fold') st.folded[e.seat] = true;
         else if (e.action !== 'check') st.bets[e.seat] = e.to;
@@ -191,6 +263,7 @@ export class LocalView {
         st.curBet = Math.max(st.curBet, st.bets[e.seat]);
         break;
       case 'return':
+        st.totalIn[e.seat] = Math.max(0, st.totalIn[e.seat] - e.amount);
         st.bets[e.seat] = Math.max(0, st.bets[e.seat] - e.amount);
         st.stacks[e.seat] += e.amount;
         if (st.stacks[e.seat] > 0) st.allIn[e.seat] = false;
@@ -220,12 +293,26 @@ export class LocalView {
     const ab = this.ui.actionbar;
     const hero = this.seat;
     // immediate UI feedback (before the animation)
-    if (e.t === 'handStart') { ab.setIdle(''); this._setHoleCards(null); }
-    else if (e.t === 'deal' && hero != null && e.cards && e.cards[hero]) this._setHoleCards(e.cards[hero]);
+    if (e.t === 'handStart') {
+      if (this._ff) { // a skipped hand is over: back to the chosen speed for this deal
+        this._ff = false;
+        try { this.renderer?.setSpeed(speedOf(this.ui.settings?.get?.() || {})); } catch { /* cosmetic */ }
+      }
+      ab.setIdle('');
+      this._setHoleCards(null);
+    } else if (e.t === 'deal' && hero != null && e.cards && e.cards[hero]) this._setHoleCards(e.cards[hero]);
     else if (e.t === 'act' && e.seat === hero) {
-      if (e.action === 'fold') ab.setIdle('Folded · waiting for the next hand');
-      else if (e.allIn) ab.setIdle('All-in');
+      if (e.action === 'fold') {
+        const auto = !!this.onSkip && !!this.ui.settings?.value?.('autoSkip') && this._settingSpeed() !== INSTANT;
+        ab.setIdle(auto ? 'Folded · skipping to the next hand' : 'Folded', auto ? {} : this._skipOpt());
+        if (auto) this._skip();
+      } else if (e.allIn) ab.setIdle('All-in', this._skipOpt());
     }
+    // QA-11: the pre-action bar follows the engine at once ("Call 460" as soon as the raise happens), not
+    // ~1 s later when the raise animation has finished (it used to be refreshed after the animation; the
+    // tracked state does not change while an animation runs, so once, here, is enough).
+    if ((e.t === 'act' || e.t === 'turn') && e.seat !== hero) this._refreshPre();
+    else if (e.t === 'collect' || e.t === 'board') this._refreshPre();
 
     if (this.renderer) await this.renderer.play(e);
     if (this._destroyed) return;
@@ -233,16 +320,11 @@ export class LocalView {
     switch (e.t) {
       case 'post': case 'act': case 'return':
         if (e.seat === hero) this._heroHud();
-        if (e.t === 'act' && e.seat !== hero) this._refreshPre();
-        break;
-      case 'turn':
-        if (e.seat !== hero) this._refreshPre();
-        break;
-      case 'collect': case 'board':
-        this._refreshPre();
         break;
       case 'reveal':
-        if (e.reason === 'allin' && this._heroLive && !this._prompting) ab.setIdle(this.st.allIn[hero] ? 'All-in · running it out' : 'Running it out');
+        if (e.reason === 'allin' && this._heroLive && !this._prompting && !this._ff) {
+          ab.setIdle(this.st.allIn[hero] ? 'All-in · running it out' : 'Running it out', this._skipOpt());
+        }
         break;
       case 'award':
         if ((e.winners || []).some((w) => w.seat === hero)) this._heroHud();
@@ -298,7 +380,7 @@ export class LocalView {
         st.street = snap.street || 'idle';
         for (const p of snap.seats) {
           if (!p) continue;
-          st.occ[p.seat] = true; st.stacks[p.seat] = p.stack; st.bets[p.seat] = p.bet || 0;
+          st.occ[p.seat] = true; st.stacks[p.seat] = p.stack; st.bets[p.seat] = p.bet || 0; st.totalIn[p.seat] = p.totalIn || 0;
           st.inHand[p.seat] = !!p.inHand; st.folded[p.seat] = !!p.folded; st.allIn[p.seat] = !!p.allIn;
           st.curBet = Math.max(st.curBet, p.bet || 0);
         }
@@ -308,7 +390,10 @@ export class LocalView {
         this._setHoleCards(me && me.cards && me.cards.length === 2 ? me.cards : null);
         if (this.renderer) {
           this.renderer.setSeatCount(snap.seatCount);
-          this.renderer.setHeroSeat(this.seat);
+          // A view whose player busted (seat null: a spectator now) keeps the table turned the way it was, so
+          // a later snapshot (a colour-up race, a reconnect) does not spin the table around (change 0011).
+          if (this.seat != null) this._rotation = this.seat;
+          this.renderer.setHeroSeat(this.seat != null ? this.seat : (this._rotation ?? null));
           this.renderer.syncState(snap);
         }
         if (e.info) ui.setGameInfo?.(e.info);
@@ -317,8 +402,7 @@ export class LocalView {
       }
       case 'status': {
         this.summary = e.summary;
-        const h = this.seat;
-        let hero = h != null && this.st.occ[h] ? { stack: this.st.stacks[h], tablePlayers: this.st.occ.filter(Boolean).length } : undefined;
+        let hero = this._heroInfo();
         if (this.heroBusted) hero = { busted: true };
         ui.hud?.update?.(e.summary, undefined, undefined, hero, e.progress);
         break;
@@ -326,6 +410,14 @@ export class LocalView {
       case 'handHistory':
         ui.history?.addHand?.({ handNo: e.handNo, title: e.title, meta: e.meta, text: e.text, heroName: this.heroName || e.heroName });
         break;
+      case 'colorUp': {
+        // the colour-up chip race at a break (the table and HUD already got the new stacks in a snapshot)
+        const mine = (e.changes || []).find((c) => c.seat === this.seat && this.seat != null);
+        const n = (x) => (Number.isFinite(x) ? x.toLocaleString('en-US') : String(x));
+        const text = `Colour-up: T${n(e.colorUp)} chips raced off${mine ? ` · your stack ${n(mine.from)} → ${n(mine.to)}` : ''}`;
+        try { ui.overlays?.toast?.(text, { icon: 'stack', ms: 3600 }); } catch { /* cosmetic */ }
+        break;
+      }
       case 'clock':
         // Host mode (NET): the acting player's timer ring, { seat, deadline (local ms epoch), totalMs }.
         // The hero's own ring is set by promptHero().

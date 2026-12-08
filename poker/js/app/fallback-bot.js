@@ -10,6 +10,7 @@
 //     flush / straight draw equity, pot odds, a profile aggression level and occasional bluffs.
 import { evaluate } from '../engine/evaluator.js';
 import { legalizeAction } from './actions.js';
+import { chipUnitFor } from '../config/structures.js';
 
 const RANKS = '23456789TJQKA';
 const rv = (c) => RANKS.indexOf(c[0]) + 2; // 2..14
@@ -98,10 +99,6 @@ function playersBehind(view) {
 
 function raisesThisStreet(view) {
   return view.actions.filter((a) => a.street === view.street && (a.action === 'bet' || a.action === 'raise' || a.action === 'allin')).length;
-}
-
-function chipUnit(bb) {
-  return bb >= 2000 ? 500 : bb >= 400 ? 100 : bb >= 100 ? 50 : 1;
 }
 
 function roundTo(x, unit) {
@@ -195,7 +192,7 @@ export function createBot(profile, rng, { difficulty = 'normal' } = {}) {
 
   function preflop(view, legal) {
     const bb = view.bigBlind || 1;
-    const unit = chipUnit(bb);
+    const unit = chipUnitFor(view);
     const pct = handPercentile(view.holeCards) + (rnd() - 0.5) * 2 * D.noise;
     const behind = playersBehind(view);
     const posAdj = behind <= 1 ? 1.45 : behind <= 2 ? 1.2 : behind >= 6 ? 0.8 : 1; // looser late
@@ -259,7 +256,7 @@ export function createBot(profile, rng, { difficulty = 'normal' } = {}) {
 
   function postflop(view, legal) {
     const bb = view.bigBlind || 1;
-    const unit = chipUnit(bb);
+    const unit = chipUnitFor(view);
     const opps = liveOpponents(view).length;
     const s = postflopStrength(view.holeCards, view.board);
     const eq = Math.max(0.02, s.equity * (1 - 0.07 * Math.max(0, opps - 1)) + (rnd() - 0.5) * 2 * D.noise);

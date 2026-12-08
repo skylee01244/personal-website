@@ -233,6 +233,7 @@ export class Overlays {
    * Resolves 'again' | 'lobby' | 'history'.
    */
   showResults(r = {}) {
+    this.clearToasts(); // QA-10: the last busts / seat-fill toasts must not sit on top of the results card
     const cashed = r.payoutKRW > 0;
     const won = r.place === 1;
     const stats = [

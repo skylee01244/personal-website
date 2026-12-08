@@ -12,6 +12,8 @@ import { createRng } from '../engine/rng.js';
 import { formatHandHistory } from '../engine/history.js';
 import { evaluate } from '../engine/evaluator.js';
 import { sanitizeAction, safeFallback } from './actions.js';
+import { chipUnitFor } from '../config/structures.js';
+import { rngSave, rngLoad, trackedRng, makeSaveStore, SAVE_HISTORY_CAP } from './save.js';
 import { HumanSeat, BotSeat } from './seats.js';
 import { LocalView, speedOf } from './local-view.js';
 import * as fallbackBots from './fallback-bot.js';
@@ -24,14 +26,27 @@ export { LocalView } from './local-view.js';
 export const SHOT_CLOCK_MS = 30000;
 export const TIME_BANK_MS = 60000;
 
-/** Pause between hands at 1x (ms): longer after a showdown so the result can be read. */
-export const HAND_PAUSE_MS = { normal: 900, showdown: 1600, instant: 60 };
+/**
+ * Pause between hands at 1x (ms): longer after a showdown so the result can be read. Trimmed in change 0011
+ * (QA-01: 900/1600 -> 650/1300): the award animation and the hand-history line already give the result a
+ * beat, and the dead time between a fold-around and the next deal was the longest still moment of a hand.
+ */
+export const HAND_PAUSE_MS = { normal: 650, showdown: 1300, instant: 60 };
 
 /** Give up (results with status 'error') after this many errors in a row. */
 const MAX_ERRORS = 5;
 
 class Aborted extends Error {
   constructor() { super('game destroyed'); this.name = 'Aborted'; }
+}
+
+/** A saved tournament could not be restored (QA-05): the session discards the save and says so. */
+export class ResumeError extends Error {
+  constructor(cause) {
+    super(`could not resume the saved tournament: ${(cause && cause.message) || cause}`);
+    this.name = 'ResumeError';
+    this.cause = cause;
+  }
 }
 
 /**
@@ -94,10 +109,16 @@ export class GameController {
    * @param {{ ms?: number, bankMs?: number, always?: boolean }} [o.shotClock] shot-clock lengths when
    *        settings.shotClock is on; always: true (host mode, NET) puts every human seat on the clock
    *        regardless of the setting, and announces each deadline to all observers ({t:'clock'} status event)
+   * @param {{ save(data), clear() }} [o.saveStore] single player (QA-05): receives snapshotState() at every
+   *        safe point between hands (js/app/save.js makeSaveStore -> localStorage); cleared when the
+   *        tournament ends
+   * @param {object} [o.resume] single player (QA-05): a save (js/app/save.js format) to continue instead of
+   *        starting a new tournament
    */
   constructor({
     renderer = null, ui = null, mode = 'single', config = {}, transport = null, players = null, observers = [],
     bots = null, seed, clock = null, visibility = null, alerts = null, hooks = {}, heroId = 'hero', shotClock = null,
+    saveStore = null, resume = null,
   } = {}) {
     this.renderer = renderer;
     this.ui = ui;
@@ -127,6 +148,16 @@ export class GameController {
     this._bank = new Map();     // seat id -> time bank ms (shot clock)
     this._timers = new Set();
     this._waiters = new Set();
+    this._sleepers = new Set();  // pacing sleeps (think time, hand pause): cut short by skipHand()
+    this._ffHand = null;         // QA-01: the hand being fast-forwarded (instant speed until the next deal)
+    this.skippedHands = 0;
+    this.saveStore = mode === 'single' && saveStore && typeof saveStore.save === 'function' ? saveStore : null;
+    this._resume = mode === 'single' && resume ? resume : null;
+    this._history = [];          // QA-05: the hero's last hand histories (kept in the save)
+    this._resumeButton = null;   // the restored table's last button, shown until the first deal
+    this.resumed = null;         // after a resume: { seats, summary, handNo } as restored (tests, e2e)
+    this.saves = 0;
+    this.colorUps = 0;           // colour-up chip races run (tests)
     this._offs = [];
     this._destroyed = false;
     this._paused = false;
@@ -200,6 +231,28 @@ export class GameController {
     this.observers = this.observers.filter((o) => o !== obs);
   }
 
+  /**
+   * QA-01 "Skip": play the rest of the current hand (and its tournament events) at instant speed. Single
+   * player only (in multiplayer the host's speed governs). Only the pacing changes: every seat is asked
+   * for its action exactly as before (bots through the same decide() path with the same BotView + botInfo),
+   * so the hand ends exactly as it would have if watched. Pending think-time / pause sleeps end at once, the
+   * local views jump their renderers to instant, and normal speed returns at the next hand's deal.
+   * @returns {boolean} true when the hand is being skipped
+   */
+  skipHand() {
+    if (this.mode !== 'single' || this._destroyed || !this.table || !this.handNo) return false;
+    if (this._phase !== 'hand' && this._phase !== 'after') return false;
+    if (this._ffHand === this.handNo) return true;
+    this._ffHand = this.handNo;
+    this.skippedHands += 1;
+    for (const v of this.localViews) { try { v.fastForward(); } catch (err) { console.error(err); } }
+    for (const cut of [...this._sleepers]) cut();
+    return true;
+  }
+
+  /** True while the current hand is being fast-forwarded (skipHand). */
+  get skipping() { return this._ffHand != null && this._ffHand === this.handNo; }
+
   /** Replace the driver of a seat (NET: a remote player reconnects, or a bot takes over a seat). */
   setSeatDriver(seat, driver) {
     if (driver) driver.seat = seat;
@@ -225,11 +278,14 @@ export class GameController {
   // =============================================================================================
 
   async _setup() {
+    if (this._resume) return this._setupResume(this._resume);
     const cfg = this.config;
     this.bots = this._botsOpt || await loadBotModule();
     this._check();
 
-    this.rng = createRng(this.seed === undefined || this.seed === null ? undefined : this.seed);
+    // trackedRng: same numbers as the engine RNG, but its whole state (normal() spare included) can be
+    // saved, so a resumed tournament (QA-05) continues exactly as it would have
+    this.rng = trackedRng(createRng(this.seed === undefined || this.seed === null ? undefined : this.seed));
     this.seed = this.rng.seed;
     const rTable = this.rng.fork('table');
     const rTd = this.rng.fork('td');
@@ -296,6 +352,146 @@ export class GameController {
     for (const e of later) await this._tournamentEvent(e, later);
     await this._endBatch();
     this._check();
+    this._autosave(); // a reload during the first hand can resume from its start
+  }
+
+  // =============================================================================================
+  // Save / resume (QA-05, single player). Format: js/app/save.js and change/0011 "Save format".
+  // =============================================================================================
+
+  /**
+   * The resumable state, taken at a safe point between hands (null during a hand). JSON-serialisable:
+   * { config, meta, game } where game holds the table (seats, stacks, dead-button state, shuffle RNG), the
+   * director (level, hands in level, field, standings, busts, payouts, RNGs), every bot's profile and RNG,
+   * the difficulty, the hero's statistics and the last SAVE_HISTORY_CAP hand histories.
+   */
+  snapshotState() {
+    const td = this.td;
+    const table = this.table;
+    if (!td || !table || table.handInProgress || !td._registered) return null;
+    const seats = table.seats;
+    const now = this.clock.now();
+    const bots = [];
+    seats.forEach((p, s) => {
+      const d = this.drivers[s];
+      if (p && d && d.kind === 'bot') {
+        bots.push({ seat: s, id: p.id, profile: d.profileId || p.profile || 'tag', rng: rngSave(d.rng), memory: botMemory(d.bot) });
+      }
+    });
+    const hero = this.heroSeat != null ? seats[this.heroSeat] : null;
+    const L = td.level;
+    const { preset, ...config } = this.config || {};
+    return {
+      config: { ...config, presetId: config.presetId || (preset && preset.id) || td.preset.id },
+      meta: {
+        presetName: td.preset.name || td.preset.event || 'Tournament', levelIndex: L.index, sb: L.sb, bb: L.bb, ante: L.ante,
+        playersLeft: td.playersLeft, totalEntries: td.totalEntries, heroStack: hero ? hero.stack : null,
+        heroName: hero ? hero.name : null, handNo: this.handNo,
+      },
+      game: {
+        seed: this.seed,
+        handNo: this.handNo,
+        heroId: this.heroId,
+        heroSeat: this.heroSeat,
+        heroPlayerId: this.heroPlayerId,
+        difficulty: this.difficulty,
+        rngs: { root: rngSave(this.rng), bots: rngSave(this._rBots), seats: rngSave(this._rSeats) },
+        table: table.toJSON(),
+        td: td.toJSON({ now }),
+        bots,
+        stats: { ...this.stats },
+        finishes: [...this._finishes.entries()],
+        bank: [...this._bank.entries()],
+        elapsedMs: this.startedAt ? Math.max(0, now - this.startedAt) : 0,
+        history: this._history.slice(-SAVE_HISTORY_CAP),
+      },
+    };
+  }
+
+  /** Write the snapshot to the save store (single player, between hands). Never throws. */
+  _autosave() {
+    if (!this.saveStore || this._destroyed || !this.td || this.td.ended) return;
+    try {
+      const data = this.snapshotState();
+      if (data && this.saveStore.save(data) !== false) this.saves += 1;
+    } catch (err) {
+      console.warn('[poker] could not save the tournament', err);
+    }
+  }
+
+  _clearSave() {
+    try { this.saveStore && this.saveStore.clear(); } catch { /* ignore */ }
+  }
+
+  /** Keep the hero's formatted hand history for the save (the same object the hero's view logged). */
+  _keepHistory(ev) {
+    if (!this.saveStore) return;
+    this._history.push({ ...ev });
+    if (this._history.length > SAVE_HISTORY_CAP) this._history.splice(0, this._history.length - SAVE_HISTORY_CAP);
+  }
+
+  /** Continue a saved tournament (instead of _setup's new draw). Throws ResumeError on a bad save. */
+  async _setupResume(save) {
+    const cfg = this.config;
+    this.bots = this._botsOpt || await loadBotModule();
+    this._check();
+    const g = save && save.game;
+    try {
+      if (!g || !g.table || !g.td) throw new Error('no game in the save');
+      this.seed = g.seed;
+      this.rng = rngLoad(g.rngs.root);
+      this._rBots = rngLoad(g.rngs.bots);
+      this._rSeats = rngLoad(g.rngs.seats);
+      this._rTable = rngLoad(g.table.rng);
+      this.td = TournamentDirector.fromJSON(g.td, { now: this.clock.now(), makeRng: rngLoad });
+      this.table = HoldemTable.fromJSON(g.table, { rng: this._rTable });
+      if (this.td.ended) throw new Error('the saved tournament is over');
+    } catch (err) {
+      throw new ResumeError(err);
+    }
+    const td = this.td;
+    const seatCount = this.table.seatCount;
+    this.seatCount = seatCount;
+    this.drivers = new Array(seatCount).fill(null);
+    this.difficulty = g.difficulty || (cfg.bots && cfg.bots.difficulty) || 'normal';
+    this.title = (td.preset && (td.preset.event || td.preset.name)) || 'Tournament';
+    this.handNo = Number.isInteger(g.handNo) ? g.handNo : this.table.handNo;
+
+    const seats = this.table.seats;
+    const hero = seats[g.heroSeat];
+    if (!hero || hero.id !== g.heroPlayerId) throw new ResumeError(new Error('the hero is not at the saved table'));
+    this.heroSeat = g.heroSeat;
+    this.heroPlayerId = g.heroPlayerId;
+    this.setSeatDriver(g.heroSeat, this._localHuman({ id: hero.id, name: hero.name, kind: 'human', local: true }));
+    const saved = new Map((g.bots || []).map((b) => [b.seat, b]));
+    seats.forEach((p, s) => {
+      if (!p || s === g.heroSeat) return;
+      const b = saved.get(s);
+      const mine = b && b.id === p.id ? b : null;
+      const driver = this._makeBot({ ...p, profile: (mine && mine.profile) || p.profile || 'tag' }, mine && mine.rng);
+      if (mine && mine.memory) restoreBotMemory(driver.bot, mine.memory);
+      this.setSeatDriver(s, driver);
+    });
+    Object.assign(this.stats, g.stats || {});
+    this._finishes = new Map(Array.isArray(g.finishes) ? g.finishes : []);
+    this._bank = new Map(Array.isArray(g.bank) ? g.bank : []);
+    this.startedAt = this.clock.now() - (Number(g.elapsedMs) || 0);
+    this._resumeButton = g.table.lastHand && Number.isInteger(g.table.lastHand.button) ? g.table.lastHand.button : null;
+    this._history = Array.isArray(g.history) ? g.history.slice(-SAVE_HISTORY_CAP) : [];
+    this.resumed = { seats: this.table.seats, summary: td.summary(), handNo: this.handNo, button: this._resumeButton };
+
+    // ---- presentation: the table as saved, the hand history so far, the HUD
+    this._watchSettings();
+    this._watchVisibility();
+    this._inBatch = true;
+    for (const o of this.observers) await this._snapshotTo(o, true);
+    for (const ev of this._history) {
+      for (const v of this.localViews) await v.deliver({ ...ev }, { kind: 'status', handNo: ev.handNo });
+    }
+    await this._status();
+    await this._endBatch();
+    this._check();
+    this._autosave();
   }
 
   _humanSpecs() {
@@ -309,7 +505,10 @@ export class GameController {
 
   _localHuman(spec) {
     if (!this.ui) return { kind: 'human', seat: null, getAction: async (v, legal) => safeFallback(legal) };
-    const view = new LocalView({ ui: this.ui, renderer: this.renderer, advise: (v) => this.bots.adviseHero(v), alerts: this.alerts });
+    const view = new LocalView({
+      ui: this.ui, renderer: this.renderer, advise: (v) => this.bots.adviseHero(v), alerts: this.alerts,
+      onSkip: this.mode === 'single' ? () => this.skipHand() : null, // QA-01: never in multiplayer
+    });
     this.localViews.push(view);
     this.observers.push(view);
     return new HumanSeat({ view, id: spec.id }); // setSeatDriver() sets driver.seat, which sets view.seat
@@ -320,15 +519,21 @@ export class GameController {
     return w ? pickWeighted(this._rBots, w) : null;
   }
 
-  _makeBot(p) {
+  /** A BotSeat for player p. savedRng (resume): continue that bot's own RNG stream instead of a new fork. */
+  _makeBot(p, savedRng = null) {
     let bot;
+    let rng = savedRng ? rngLoad(savedRng) : this._rBots.fork(`bot:${p.id}`);
     try {
-      bot = this.bots.createBot(p.profile || 'tag', this._rBots.fork(`bot:${p.id}`), { difficulty: this.difficulty });
+      bot = this.bots.createBot(p.profile || 'tag', rng, { difficulty: this.difficulty });
     } catch (err) {
       console.warn('[poker] createBot failed; using the fallback bot', err);
-      bot = fallbackBots.createBot(p.profile || 'tag', this._rBots.fork(`fb:${p.id}`), { difficulty: this.difficulty });
+      rng = this._rBots.fork(`fb:${p.id}`);
+      bot = fallbackBots.createBot(p.profile || 'tag', rng, { difficulty: this.difficulty });
     }
-    return new BotSeat({ bot, id: p.id });
+    const seat = new BotSeat({ bot, id: p.id });
+    seat.rng = rng;                       // kept for the save (QA-05): the bot's RNG position
+    seat.profileId = p.profile || 'tag';
+    return seat;
   }
 
   _seatFill(e) {
@@ -352,6 +557,8 @@ export class GameController {
 
   async _snapshotTo(o, withInfo) {
     const snapshot = this.table.getState(o.seat ?? null);
+    // a restored table (QA-05) has no last hand yet: show the saved button until the next deal
+    if (snapshot.button == null && this._resumeButton != null && !this.table.handInProgress) snapshot.button = this._resumeButton;
     const ev = { t: 'snapshot', snapshot, info: withInfo ? this._gameInfo() : null };
     try { await o.deliver(ev, { kind: 'status', handNo: this.handNo }); } catch (err) { console.error('[poker] observer failed on snapshot', err); }
   }
@@ -403,10 +610,17 @@ export class GameController {
         if (this.td.ended) break;
         await this._pauseBetweenHands();
       }
+      this._clearSave(); // QA-05: the tournament is over; nothing to resume
       return this._result('finished');
     } catch (err) {
       if (err instanceof Aborted || this._destroyed) return this._result('destroyed');
+      if (err instanceof ResumeError) {
+        console.warn('[poker]', err.message, err.cause);
+        this._clearSave();
+        return this._result('resume-failed', err);
+      }
       console.error('[poker] the game stopped after an error', err);
+      this._clearSave();
       return this._result('error', err);
     } finally {
       for (const off of this._offs.splice(0)) { try { off(); } catch { /* ignore */ } }
@@ -422,6 +636,7 @@ export class GameController {
     const L = td.level;
     this._phase = 'hand';
     this._handStart = { seats: this.table.seats, button: null };
+    this._resumeButton = null;
     this.handNo += 1;
     this._lastHandShowdown = false;
     this._potThisHand = 0;
@@ -536,7 +751,11 @@ export class GameController {
     }
     this._check();
     if (action == null) action = safeFallback(legal);
-    return sanitizeAction(action, legal, { who });
+    // QA-02 backstop: bot and remote bet sizes are snapped to whole chips of the smallest chip in play
+    // (config/structures.js chipUnitFor + snapRaiseTo in the sanitiser). The local hero's sizes come from the
+    // bet sheet, which already works in whole chips; an amount the hero typed is taken as typed.
+    const unit = driver.kind === 'human' ? 1 : chipUnitFor(this.table.level || (this.td && this.td.level) || {});
+    return sanitizeAction(action, legal, { who, unit });
   }
 
   _apply(seat, action, legal) {
@@ -577,17 +796,22 @@ export class GameController {
       hh.handNo = this.handNo;
       const L = hh.level || {};
       const meta = `Lv ${this.td.level.index} · ${num(L.sb)}/${num(L.bb)}${L.ante ? ` (${num(L.ante)})` : ''}`;
-      await this._deliverEach((o) => ({
-        t: 'handHistory', handNo: this.handNo, title: `Hand #${this.handNo}`, meta,
-        text: formatHandHistory(hh, { viewerSeat: o.seat ?? null, title: this.title }),
-        heroName: o.seat != null && table.seats[o.seat] ? table.seats[o.seat].name : null,
-      }), { kind: 'status', handNo: this.handNo });
+      await this._deliverEach((o) => {
+        const ev = {
+          t: 'handHistory', handNo: this.handNo, title: `Hand #${this.handNo}`, meta,
+          text: formatHandHistory(hh, { viewerSeat: o.seat ?? null, title: this.title }),
+          heroName: o.seat != null && table.seats[o.seat] ? table.seats[o.seat].name : null,
+        };
+        if (o === this.localViews[0]) this._keepHistory(ev);
+        return ev;
+      }, { kind: 'status', handNo: this.handNo });
     }
 
     // ---- tournament director: busts, field, refills, levels
     const tevents = this.td.onHandEnd(handEnd, table.seats);
     for (const e of tevents) await this._tournamentEvent(e, tevents);
     await this._status();
+    this._autosave(); // QA-05: the safe point between hands
   }
 
   _heroSeated() {
@@ -600,8 +824,10 @@ export class GameController {
     return this.heroPlayerId ?? this.heroId;
   }
 
+  /** Results "Best hand" (QA-24): the best made hand among the hands the hero won a pot with. */
   _bestHand(hh) {
     if (!hh || !this._heroSeated()) return;
+    if (!(this._heroWonThisHand > 0)) return; // a losing showdown is not a "best hand"
     const cards = hh.holeCards && hh.holeCards[this.heroSeat];
     if (!cards || !hh.board || hh.board.length < 3) return;
     const folded = hh.events.some((e) => e.t === 'act' && e.seat === this.heroSeat && e.action === 'fold');
@@ -641,6 +867,11 @@ export class GameController {
         meta.opts.nextLevel = after ? after.level : td.level;
         const clock = td.pace.mode === 'clock';
         if (clock) td.pause(this.clock.now()); // the break does not eat the next level
+        // QA-02 (change 0010 wiring): the colour-up chip race, between hands, before the break overlay
+        if (e.colorUp && !this.table.handInProgress) await this._colorUp(e, meta.opts.nextLevel);
+        // QA-05: the table and the director are already past this hand; save before waiting for Continue
+        // (a reload during the break resumes after it)
+        if (!this.table.handInProgress) this._autosave();
         try { await this._deliver(e, meta); } finally { if (clock && !this._paused && !this._hidden()) td.resume(this.clock.now()); }
         break;
       }
@@ -657,6 +888,31 @@ export class GameController {
         meta.opts.summary = td.summary();
         await this._deliver(e, meta);
     }
+  }
+
+  /**
+   * Colour-up at a break (QA-02; the batch-2 wiring of change 0010's HoldemTable#colorUp): every seated stack
+   * becomes whole chips of the next level's smallest denomination (an odd remainder of at least half a chip
+   * becomes one chip, the rest is raced off; nobody is raced out). The director's chip total follows the
+   * race, every observer gets a fresh snapshot (the local table and HUD; a NET client a 'welcome', sent before
+   * the break event so its break overlay is not closed), then a { t:'colorUp' } status event (the toast).
+   * Between hands only. The simulated field is not raced (change 0010, known issue).
+   */
+  async _colorUp(e, nextLevel) {
+    const unit = chipUnitFor(nextLevel || this.td.level);
+    let changes = [];
+    try {
+      changes = this.table.colorUp(unit);
+    } catch (err) {
+      console.warn('[poker] colour-up skipped', err);
+      return;
+    }
+    const delta = changes.reduce((a, c) => a + (c.to - c.from), 0);
+    if (delta && Number.isFinite(this.td.totalChips)) this.td.totalChips += delta;
+    this.colorUps += 1;
+    if (changes.length) for (const o of this.observers) await this._snapshotTo(o, false);
+    await this._deliver({ t: 'colorUp', colorUp: e.colorUp, unit, changes: changes.map((c) => ({ ...c })) }, { kind: 'status', handNo: this.handNo });
+    if (changes.length) await this._status();
   }
 
   async _clockTick() {
@@ -752,9 +1008,10 @@ export class GameController {
     try { return (this.ui && this.ui.settings && this.ui.settings.get && this.ui.settings.get()) || {}; } catch { return {}; }
   }
 
-  /** Animation speed from the settings (0 = instant). Headless controllers run instantly. */
+  /** Animation speed from the settings (0 = instant). Headless controllers and skipped hands run instantly. */
   _speed() {
     if (!this.ui || !this.ui.settings) return 0;
+    if (this.skipping) return 0;
     return speedOf(this._settings());
   }
 
@@ -788,10 +1045,14 @@ export class GameController {
     return { promise, cancel: () => done() };
   }
 
+  /** A pacing sleep (bot think time, the pause between hands). skipHand() ends pending ones at once. */
   _sleep(ms) {
     if (this._destroyed) return Promise.resolve();
     if (typeof this.clock.sleep === 'function') return this.clock.sleep(ms);
-    return this._delay(ms).promise;
+    if (this.skipping) ms = 0;
+    const d = this._delay(ms);
+    this._sleepers.add(d.cancel);
+    return d.promise.then(() => { this._sleepers.delete(d.cancel); });
   }
 
   /** Wait while paused (and, for bots and between hands, while the tab is hidden). */
@@ -841,6 +1102,36 @@ function num(n) {
   return Number.isFinite(n) ? n.toLocaleString('en-US') : String(n);
 }
 
+/**
+ * QA-05: a bot's memory of its opponents (js/bots OpponentModel, exposed as bot.opponents: per-name counters
+ * in `raw`, the hand being watched in `_vHand`), so its reads survive a reload. Best effort and shape-checked:
+ * an unknown shape saves nothing and the bot simply starts with fresh reads.
+ */
+function botMemory(bot) {
+  try {
+    const m = bot && bot.opponents;
+    if (!m || !(m.raw instanceof Map)) return null;
+    const vh = m._vHand;
+    return {
+      raw: [...m.raw.entries()].map(([k, v]) => [k, { ...v }]),
+      vHand: vh ? { key: vh.key, names: { ...vh.names }, deep: [...(vh.deep || [])], actions: (vh.actions || []).map((a) => ({ ...a })) } : null,
+      usingEvents: !!m._usingEvents,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function restoreBotMemory(bot, mem) {
+  try {
+    const m = bot && bot.opponents;
+    if (!m || !(m.raw instanceof Map) || !mem || !Array.isArray(mem.raw)) return;
+    m.raw = new Map(mem.raw.map(([k, v]) => [k, { ...v }]));
+    m._vHand = mem.vHand ? { ...mem.vHand, deep: new Set(mem.vHand.deep || []) } : null;
+    m._usingEvents = !!mem.usingEvents;
+  } catch { /* fresh reads */ }
+}
+
 // =============================================================================================
 // Browser entry point
 // =============================================================================================
@@ -857,8 +1148,8 @@ function num(n) {
  *     (before the results screen); onAgain() replaces "Play again" (e.g. back to the room lobby);
  *     resultLabels: button labels for the results screen.
  */
-export async function startGame({ ui, config, structures = null, onExit = null, createController = null, sessionHooks = null } = {}) {
-  const session = new GameSession({ ui, config, structures, onExit, createController, sessionHooks });
+export async function startGame({ ui, config, structures = null, onExit = null, createController = null, sessionHooks = null, resume = null } = {}) {
+  const session = new GameSession({ ui, config, structures, onExit, createController, sessionHooks, resume });
   session.run();
   return {
     destroy: () => session.destroy(),
@@ -869,10 +1160,11 @@ export async function startGame({ ui, config, structures = null, onExit = null, 
 
 /** DOM side of a game: renderer, tab visibility, title alerts, results, "Play again", error overlay. */
 export class GameSession {
-  constructor({ ui, config, onExit, createController = null, sessionHooks = null }) {
+  constructor({ ui, config, onExit, createController = null, sessionHooks = null, resume = null }) {
     this.ui = ui;
     this.config = config;
     this.onExit = onExit;
+    this.resume = resume;   // QA-05: a save to continue (used by the first game of the session only)
     this.createController = createController;
     this.sessionHooks = sessionHooks || {};
     this.controller = null;
@@ -890,6 +1182,15 @@ export class GameSession {
         if (this.destroyed) return;
         const result = await this.controller.start();
         if (this.destroyed || result.status === 'destroyed') return;
+        if (result.status === 'resume-failed') {
+          // the controller has discarded the save already
+          await this.ui.overlays.alert({
+            title: 'Could not resume',
+            message: 'The saved tournament could not be restored (it may be from an older version of the app), so it has been discarded. Start a new one from the lobby.',
+          });
+          if (!this.destroyed) this._exit();
+          return;
+        }
         try { this.sessionHooks.onResult?.(result); } catch (err) { console.error('[poker] onResult hook failed', err); }
         if (result.status === 'error') {
           await this.ui.overlays.alert({ title: 'The game stopped', message: `Sorry, the table hit repeated errors (${result.error && result.error.message}). Your result so far is shown next.` });
@@ -949,10 +1250,16 @@ export class GameSession {
     document.addEventListener('visibilitychange', restoreTitle);
     this._gameOffs.push(() => { document.removeEventListener('visibilitychange', restoreTitle); document.title = base; });
 
+    const single = this.config.kind !== 'host' && !this.createController;
     const opts = {
       renderer, ui, mode: this.config.kind === 'host' ? 'host' : 'single', config: this.config,
       visibility, alerts, hooks: { onError: (err, info) => this._onError(err, info) },
     };
+    if (single) {
+      // QA-05: single player saves at every hand end and may continue a saved tournament (once)
+      opts.saveStore = makeSaveStore();
+      if (this.resume) { opts.resume = this.resume; this.resume = null; }
+    }
     this.controller = this.createController ? this.createController(opts) : new GameController(opts);
     window.__pokerGame = this.controller; // debugging aid (console / e2e)
     try { this.sessionHooks.onController?.(this.controller); } catch (err) { console.error('[poker] onController hook failed', err); }
