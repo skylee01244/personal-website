@@ -229,7 +229,7 @@ export class Overlays {
 
   /**
    * Results screen. r = { place, entries, payoutKRW, handsPlayed, biggestPot, durationMs?, presetName?, bestHand?,
-   *                       placesFromMoney? }
+   *                       placesFromMoney?, labels?: { again?, lobby? } (button texts, multiplayer) }
    * Resolves 'again' | 'lobby' | 'history'.
    */
   showResults(r = {}) {
@@ -257,7 +257,8 @@ export class Overlays {
               Number.isFinite(r.placesFromMoney) && r.placesFromMoney > 0 ? h('span', { class: 'results__payk' }, `${plural(r.placesFromMoney, 'place')} from the money`) : null]),
         h('dl', { class: 'results__stats' }, stats.map(([k, v]) => h('div', { class: 'results__stat' }, h('dt', null, k), h('dd', null, v)))),
         h('div', { class: 'modal__actions modal__actions--stack' },
-          btn('Play again', 'again', 'gold'), btn('Back to lobby', 'lobby', 'ghost'), btn('Review hand history', 'history', 'link')),
+          // r.labels (multiplayer): { again: 'Back to the room', lobby: 'Leave room' }
+          btn(r.labels?.again || 'Play again', 'again', 'gold'), btn(r.labels?.lobby || 'Back to lobby', 'lobby', 'ghost'), btn('Review hand history', 'history', 'link')),
       ],
     });
     return m.done;

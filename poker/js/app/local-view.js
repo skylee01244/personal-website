@@ -326,6 +326,11 @@ export class LocalView {
       case 'handHistory':
         ui.history?.addHand?.({ handNo: e.handNo, title: e.title, meta: e.meta, text: e.text, heroName: this.heroName || e.heroName });
         break;
+      case 'clock':
+        // Host mode (NET): the acting player's timer ring, { seat, deadline (local ms epoch), totalMs }.
+        // The hero's own ring is set by promptHero().
+        if (this.renderer && e.seat !== this.seat && Number.isFinite(e.deadline)) this.renderer.setTurn(e.seat, { deadline: e.deadline, total: e.totalMs });
+        break;
       default: break;
     }
   }

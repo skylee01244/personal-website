@@ -46,23 +46,47 @@ async function goSingle() {
   return startGame(config);
 }
 
-function goHost() {
-  const lobby = ui.lobby.showHostLobby({
-    onBack: () => { hostRoom?.close?.(); hostRoom = null; goHome(); },
-    onStart: (config) => startGame(config),
-    onKick: (player) => hostRoom?.kick?.(player.id),
-    onChange: (config) => hostRoom?.updateLobby?.(config),
-  });
-  setupHostRoom(lobby);
+// ---------------------------------------------------------------- multiplayer (NET, change 0007)
+// js/net/ui.js (and the vendored PeerJS it loads) is only fetched when someone hosts or joins.
+
+let hostRoom = null;
+let clientRoom = null;
+
+async function loadNet() {
+  ui.setBusy('Loading multiplayer…');
+  try {
+    return await import('./net/ui.js');
+  } catch (err) {
+    console.error('[poker] multiplayer failed to load', err);
+    await ui.overlays.alert({ title: 'Multiplayer unavailable', message: 'Could not load the multiplayer module. Check your connection and reload the page.' });
+    return null;
+  } finally {
+    ui.setBusy(null);
+  }
 }
 
-function goJoin(prefill = {}) {
-  const join = ui.lobby.showJoin({
-    onJoin: ({ name, code }) => joinRoom(join, { name, code }),
-    onCancel: () => { clientRoom?.close?.(); clientRoom = null; goHome(); },
-    onReady: (ready) => clientRoom?.setReady?.(ready),
-    onLeave: () => { clientRoom?.close?.(); clientRoom = null; },
-  }, prefill);
+async function goHost() {
+  const net = await loadNet();
+  if (!net) return goHome();
+  hostRoom = new net.HostRoom({
+    ui, startGame,
+    goHome: () => { hostRoom = null; controller = null; ui.resetGame(); goHome(); },
+    setController: (c) => { controller = c; },
+  });
+  hostRoom.open();
+  return undefined;
+}
+
+async function goJoin(prefill = {}) {
+  const net = await loadNet();
+  if (!net) return goHome();
+  clientRoom = new net.ClientRoom({
+    ui,
+    goHome: () => { clientRoom = null; controller = null; goHome(); },
+    setController: (c) => { controller = c; },
+  });
+  clientRoom.open(prefill);
+  return undefined;
 }
 
 // ---------------------------------------------------------------- INTEGRATION HOOKS
@@ -73,8 +97,10 @@ function goJoin(prefill = {}) {
  *     export async function startGame({ ui, config, structures }) -> { destroy() }   (preferred)
  * or  export class GameController { constructor({ renderer, ui, mode, config, transport }); start(); destroy() }
  * config is the object produced by the lobby (see change/0004-ui-shell.md, "Config objects").
+ * extra (NET host, js/net/ui.js): { createController, sessionHooks, onExit } passed through to the controller's
+ * startGame. Returns the running game handle ({ destroy }), also kept in `controller` for "Leave table".
  */
-async function startGame(config) {
+async function startGame(config, extra = {}) {
   ui.resetGame();
   ui.showScreen('game');
   ui.setGameInfo({
@@ -88,8 +114,12 @@ async function startGame(config) {
     ui.setBusy(null);
     if (typeof mod.startGame === 'function') {
       // onExit: the game asks to go back to the lobby itself (results "Back to lobby", error overlay).
-      const onExit = () => { controller = null; ui.resetGame(); goHome(); };
-      controller = await mod.startGame({ ui, config, structures: structures.module, onExit });
+      const onExit = () => { controller = null; ui.resetGame(); if (extra.onExit) extra.onExit(); else goHome(); };
+      controller = await mod.startGame({
+        ui, config, structures: structures.module, onExit,
+        createController: extra.createController || null, sessionHooks: extra.sessionHooks || null,
+      });
+      return controller;
     } else if (typeof mod.GameController === 'function') {
       controller = new mod.GameController({ ui, config, mode: config.kind === 'host' ? 'host' : 'single' });
       controller.start?.();
@@ -108,48 +138,19 @@ async function startGame(config) {
     });
     if (choice !== 'stay') { ui.showScreen('home'); goHome(); }
   }
+  return null;
 }
 
+// "Leave table" (menu). For a host this ends the game for everyone; for a friend it leaves the room
+// (their seat keeps checking/folding).
 ui.on('leave', () => {
   try { controller?.destroy?.(); } catch (err) { console.error(err); }
   controller = null;
+  if (hostRoom) { hostRoom.close('host-left'); hostRoom = null; }
+  if (clientRoom) { clientRoom.leave(); clientRoom = null; }
   ui.resetGame();
   goHome();
 });
-
-let hostRoom = null;
-let clientRoom = null;
-
-/**
- * INTEGRATION HOOK (NET): create a room and keep the host lobby updated.
- * Replace the placeholder with js/net: create the PeerJS room, then call
- *   lobby.setRoom(code), lobby.setStatus('Online — waiting for friends', 'ok'), lobby.setPlayers([...]) on every change.
- */
-function setupHostRoom(lobby) {
-  const code = randomRoomCode();
-  lobby.setRoom(code);
-  lobby.setPlayers([{ id: 'host', name: ui.settings.value('playerName') || 'You', isHost: true, isYou: true, ready: true, connected: true }]);
-  lobby.setStatus('Offline preview — multiplayer networking is not connected yet', 'wait');
-  hostRoom = null;
-}
-
-/**
- * INTEGRATION HOOK (NET): connect to a host. On success call join.setJoined({ roomCode, players }),
- * on failure join.setError(message). Keep the connection in `clientRoom` ({ close, setReady }).
- */
-function joinRoom(join, { code }) {
-  join.setConnecting(`Connecting to room ${code}…`);
-  setTimeout(() => {
-    if (ui.screen === 'join') join.setError('Multiplayer is not available in this build yet. It is coming soon!');
-  }, 1200);
-}
-
-function randomRoomCode() {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = new Uint8Array(5);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
-}
 
 // ---------------------------------------------------------------- boot
 

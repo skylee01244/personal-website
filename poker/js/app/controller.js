@@ -91,7 +91,9 @@ export class GameController {
    * @param {object} [o.alerts]     { heroTurn(), heroTurnEnd() } (e.g. tab-title flash)
    * @param {object} [o.hooks]      { onError(err, { canRestartHand }) -> 'restart'|'continue'|'lobby' }
    * @param {string|null} [o.heroId] TournamentDirector heroId (default 'hero'; null = play until a winner)
-   * @param {{ ms?: number, bankMs?: number }} [o.shotClock] shot-clock lengths when settings.shotClock is on
+   * @param {{ ms?: number, bankMs?: number, always?: boolean }} [o.shotClock] shot-clock lengths when
+   *        settings.shotClock is on; always: true (host mode, NET) puts every human seat on the clock
+   *        regardless of the setting, and announces each deadline to all observers ({t:'clock'} status event)
    */
   constructor({
     renderer = null, ui = null, mode = 'single', config = {}, transport = null, players = null, observers = [],
@@ -108,7 +110,7 @@ export class GameController {
     this.visibility = visibility;
     this.alerts = alerts;
     this.hooks = hooks || {};
-    this.shot = { ms: SHOT_CLOCK_MS, bankMs: TIME_BANK_MS, ...(shotClock || {}) };
+    this.shot = { ms: SHOT_CLOCK_MS, bankMs: TIME_BANK_MS, always: false, ...(shotClock || {}) };
     this._botsOpt = bots;
     this._playersOpt = players;
     this.observers = [...(observers || [])];
@@ -133,6 +135,8 @@ export class GameController {
     this._phase = 'idle';
     this._handStart = null;
     this._lastHandShowdown = false;
+    this._inBatch = false;      // delivering events whose effects the engine already has (no snapshots now)
+    this._resyncs = new Map();  // observer -> [resolve] waiting for a snapshot at the next safe point
     this.startedAt = 0;
   }
 
@@ -166,11 +170,30 @@ export class GameController {
   get paused() { return this._paused; }
   get destroyed() { return this._destroyed; }
 
-  /** Add an observer ({ seat, deliver }). It receives a snapshot at once if the game is running. */
-  addObserver(obs) {
+  /**
+   * Add an observer ({ seat, deliver }). If the game is running it receives a snapshot (and the HUD status)
+   * at the next safe point (see requestSnapshot), so the snapshot never runs ahead of the events it gets.
+   * Pass { snapshot: false } to request it yourself (requestSnapshot returns a promise).
+   */
+  addObserver(obs, { snapshot = true } = {}) {
     this.observers.push(obs);
-    if (this.table) this._snapshotTo(obs, true);
+    if (this.table && snapshot) this.requestSnapshot(obs);
     return () => this.removeObserver(obs);
+  }
+
+  /**
+   * NET (reconnect, late spectator): send `obs` a fresh snapshot + status. The engine state can be ahead of
+   * what observers have been shown while a batch of events is being delivered, so the snapshot is taken only
+   * at a SAFE POINT: at once when no batch is in flight (waiting for a decision, between hands), otherwise
+   * right after the batch. Resolves when the snapshot has been delivered.
+   */
+  requestSnapshot(obs) {
+    if (!this.table || this._destroyed) return Promise.resolve();
+    if (!this._inBatch) return this._resyncTo(obs);
+    return new Promise((resolve) => {
+      if (!this._resyncs.has(obs)) this._resyncs.set(obs, []);
+      this._resyncs.get(obs).push(resolve);
+    });
   }
 
   removeObserver(obs) {
@@ -192,6 +215,8 @@ export class GameController {
     for (const off of this._offs.splice(0)) { try { off(); } catch { /* ignore */ } }
     for (const id of this._timers) clearTimeout(id);
     this._timers.clear();
+    for (const list of this._resyncs.values()) for (const r of list) r();
+    this._resyncs.clear();
     this._release();
   }
 
@@ -265,9 +290,11 @@ export class GameController {
     // ---- presentation
     this._watchSettings();
     this._watchVisibility();
+    this._inBatch = true;
     for (const o of this.observers) await this._snapshotTo(o, true);
     await this._status();
     for (const e of later) await this._tournamentEvent(e, later);
+    await this._endBatch();
     this._check();
   }
 
@@ -403,12 +430,14 @@ export class GameController {
     let handEnd = null;
     for (;;) {
       this._batchStart = this.clock.now(); // a bot's think time overlaps the animations of this batch
+      this._inBatch = true;
       for (const e of events) {
         this._observeStats(e);
         await this._deliver(e, { kind: 'engine', handNo: this.handNo });
         if (e.t === 'handEnd') handEnd = e;
       }
       if (handEnd) break;
+      await this._endBatch();
       const turn = events[events.length - 1];
       if (!turn || turn.t !== 'turn') throw new Error(`engine returned neither a turn nor handEnd (last event ${turn && turn.t})`);
       const action = await this._decide(turn.seat, turn.legal);
@@ -416,13 +445,54 @@ export class GameController {
     }
     this._phase = 'after';
     await this._afterHand(handEnd);
+    await this._endBatch();
     this._phase = 'idle';
+  }
+
+  /** A batch of events has been delivered: the engine state is what observers have seen (a safe point). */
+  async _endBatch() {
+    this._inBatch = false;
+    if (!this._resyncs.size) return;
+    const list = [...this._resyncs.entries()];
+    this._resyncs.clear();
+    for (const [obs, waiters] of list) {
+      if (this.observers.includes(obs)) await this._resyncTo(obs);
+      for (const r of waiters) r();
+    }
+  }
+
+  /** Snapshot (with the game info) + the current HUD status, for one observer only. */
+  async _resyncTo(obs) {
+    if (!this.table || !this.td) return;
+    await this._snapshotTo(obs, true);
+    const td = this.td;
+    const summary = td.summary();
+    const progress = td.pace.mode === 'clock'
+      ? { msToNext: td.msUntilNextLevel(this.clock.now()) ?? undefined }
+      : { handsToNext: summary.handsUntilNextLevel };
+    try { await obs.deliver({ t: 'status', summary, progress }, { kind: 'status', handNo: this.handNo }); } catch (err) { console.error('[poker] observer failed on status', err); }
+  }
+
+  /**
+   * Observers that pace the game (network clients, NET) may expose settle(): it resolves when that viewer has
+   * caught up with the events sent so far (capped by the observer itself). Awaited before every decision and
+   * before the next hand, so remote screens stay in step with the host's.
+   */
+  async _settle() {
+    const jobs = [];
+    for (const o of this.observers) {
+      if (typeof o.settle !== 'function') continue;
+      try { jobs.push(Promise.resolve(o.settle()).catch(() => {})); } catch { /* ignore */ }
+    }
+    if (jobs.length) await Promise.all(jobs);
+    this._check();
   }
 
   async _decide(seat, legal) {
     const driver = this.drivers[seat];
     const isBot = !driver || driver.kind === 'bot';
     await this._gate(isBot); // bots wait while the tab is hidden or the game is paused
+    await this._settle();    // NET: remote screens catch up before anyone acts (no-op without such observers)
     const view = this.table.getBotView(seat);
     view.tournament = this.td.botInfo();
     const rec = this.table.seats[seat];
@@ -436,10 +506,12 @@ export class GameController {
     };
     const started = this.clock.now();
     let bank = 0;
-    if (!isBot && s.shotClock) {
+    if (!isBot && (s.shotClock || this.shot.always)) {
       bank = this._bank.has(rec.id) ? this._bank.get(rec.id) : this.shot.bankMs;
       ctx.totalMs = this.shot.ms + bank;
       ctx.deadline = started + ctx.totalMs;
+      // Everyone sees the acting player's timer ring (LocalView -> renderer.setTurn; NET -> 'clock').
+      if (this.shot.always) await this._deliver({ t: 'clock', seat, deadline: ctx.deadline, totalMs: ctx.totalMs }, { kind: 'status', handNo: this.handNo });
     }
 
     let action;
@@ -554,6 +626,9 @@ export class GameController {
         }
         this._finishes.set(e.id, { place: e.place, payout: e.payout });
         await this._deliver(seat >= 0 ? { ...e, seat } : { ...e }, meta);
+        // The busted player's viewers become spectators: a bot moved into that seat later (seatFill) must
+        // never have its hole cards shown to them (host mode keeps playing after a human busts).
+        if (seat >= 0 && !this.table.seats[seat]) for (const o of this.observers) if (o.seat === seat) o.seat = null;
         break;
       }
       case 'seatFill': {
@@ -605,6 +680,7 @@ export class GameController {
     const ms = sp === 0 ? HAND_PAUSE_MS.instant : (this._lastHandShowdown ? HAND_PAUSE_MS.showdown : HAND_PAUSE_MS.normal) / sp;
     await this._sleep(ms);
     this._check();
+    await this._settle(); // NET: remote screens have finished the showdown before the next deal
   }
 
   // =============================================================================================
@@ -623,6 +699,7 @@ export class GameController {
     this._check();
     if (choice === 'lobby') { this.destroy(); this._check(); }
     if (canRestartHand && choice === 'restart') await this._restartHand();
+    await this._endBatch();
     this._phase = 'idle';
   }
 
@@ -771,10 +848,17 @@ function num(n) {
 /**
  * Called by js/main.js. Starts a single-player (or host, once NET supplies players/transport) tournament
  * on the game screen and returns at once with { destroy } (main.js calls it on "Leave table").
- * @param {{ ui, config, structures?, onExit?: () => void }} o  onExit: go back to the lobby (main.js)
+ * @param {{ ui, config, structures?, onExit?: () => void, createController?: (opts) => GameController,
+ *           sessionHooks?: { onController?(gc), onResult?(result), onAgain?(), resultLabels?: object } }} o
+ *   onExit: go back to the lobby (main.js).
+ *   createController (NET host): builds the controller from the base options (renderer, ui, config,
+ *     visibility, alerts, hooks), e.g. adding remote players, a transport and the turn timer.
+ *   sessionHooks (NET host): onController(gc) once it exists; onResult(result) when the tournament ends
+ *     (before the results screen); onAgain() replaces "Play again" (e.g. back to the room lobby);
+ *     resultLabels: button labels for the results screen.
  */
-export async function startGame({ ui, config, structures = null, onExit = null } = {}) {
-  const session = new GameSession({ ui, config, structures, onExit });
+export async function startGame({ ui, config, structures = null, onExit = null, createController = null, sessionHooks = null } = {}) {
+  const session = new GameSession({ ui, config, structures, onExit, createController, sessionHooks });
   session.run();
   return {
     destroy: () => session.destroy(),
@@ -785,10 +869,12 @@ export async function startGame({ ui, config, structures = null, onExit = null }
 
 /** DOM side of a game: renderer, tab visibility, title alerts, results, "Play again", error overlay. */
 export class GameSession {
-  constructor({ ui, config, onExit }) {
+  constructor({ ui, config, onExit, createController = null, sessionHooks = null }) {
     this.ui = ui;
     this.config = config;
     this.onExit = onExit;
+    this.createController = createController;
+    this.sessionHooks = sessionHooks || {};
     this.controller = null;
     this.renderer = null;
     this.destroyed = false;
@@ -804,12 +890,19 @@ export class GameSession {
         if (this.destroyed) return;
         const result = await this.controller.start();
         if (this.destroyed || result.status === 'destroyed') return;
+        try { this.sessionHooks.onResult?.(result); } catch (err) { console.error('[poker] onResult hook failed', err); }
         if (result.status === 'error') {
           await this.ui.overlays.alert({ title: 'The game stopped', message: `Sorry, the table hit repeated errors (${result.error && result.error.message}). Your result so far is shown next.` });
           if (this.destroyed) return;
         }
         const choice = await this._results(result);
         if (this.destroyed) return;
+        if (choice === 'again' && typeof this.sessionHooks.onAgain === 'function') {
+          const again = this.sessionHooks.onAgain;
+          this.destroy();
+          again();
+          return;
+        }
         if (choice === 'again') {
           this._teardownGame();
           this.ui.resetGame();
@@ -856,11 +949,13 @@ export class GameSession {
     document.addEventListener('visibilitychange', restoreTitle);
     this._gameOffs.push(() => { document.removeEventListener('visibilitychange', restoreTitle); document.title = base; });
 
-    this.controller = new GameController({
+    const opts = {
       renderer, ui, mode: this.config.kind === 'host' ? 'host' : 'single', config: this.config,
       visibility, alerts, hooks: { onError: (err, info) => this._onError(err, info) },
-    });
+    };
+    this.controller = this.createController ? this.createController(opts) : new GameController(opts);
     window.__pokerGame = this.controller; // debugging aid (console / e2e)
+    try { this.sessionHooks.onController?.(this.controller); } catch (err) { console.error('[poker] onController hook failed', err); }
   }
 
   async _onError(err, { canRestartHand }) {
@@ -886,6 +981,7 @@ export class GameSession {
         place: r.place || r.entries || 0, entries: r.entries, payoutKRW: r.payoutKRW, handsPlayed: r.handsPlayed,
         biggestPot: r.biggestPot ?? NaN, durationMs: r.durationMs, presetName: r.presetName,
         bestHand: r.bestHand || undefined, peakStack: r.peakStack ?? undefined, placesFromMoney: r.placesFromMoney ?? undefined,
+        labels: this.sessionHooks.resultLabels || undefined,
       });
       if (this.destroyed) return 'destroyed';
       if (choice === 'history') {

@@ -20,6 +20,9 @@ export const STYLE_WEIGHTS = Object.freeze({
 /** Hands per level for the "Fast" pace. */
 export const FAST_HANDS_PER_LEVEL = 5;
 export const SEAT_OPTIONS = [6, 8, 9, 10];
+/** Host lobby: online turn timer and time bank choices (ms). */
+export const TURN_TIMER_OPTIONS = [15000, 30000, 45000, 60000];
+export const TIME_BANK_OPTIONS = [0, 30000, 60000, 120000];
 export const FIELD_MIN = 10;
 export const FIELD_MAX = 3000;
 
@@ -491,6 +494,18 @@ export class Lobby extends Emitter {
     const opts = new GameOptions({ presets: this.presets, saved: this.saved.host, variant: 'host' });
     H.opts = opts;
     const savedBots = Number.isFinite(this.saved.hostBots) ? this.saved.hostBots : 5;
+    // Online turn timer (NET, change 0007): every human acts within the timer + their time bank.
+    const savedTimer = this.saved.hostTimer || {};
+    const timer = segmented({
+      name: 'Turn timer', value: TURN_TIMER_OPTIONS.includes(savedTimer.ms) ? savedTimer.ms : 30000, cls: 'seg--wrap',
+      options: TURN_TIMER_OPTIONS.map((ms) => ({ value: ms, label: `${ms / 1000} s` })),
+      onChange: () => { H.refresh(); H.changed(); },
+    });
+    const bank = segmented({
+      name: 'Time bank', value: TIME_BANK_OPTIONS.includes(savedTimer.bankMs) ? savedTimer.bankMs : 60000, cls: 'seg--wrap',
+      options: TIME_BANK_OPTIONS.map((ms) => ({ value: ms, label: ms ? (ms >= 120000 ? `${ms / 60000} min` : `${ms / 1000} s`) : 'None' })),
+      onChange: () => { H.refresh(); H.changed(); },
+    });
 
     const codeEl = h('div', { class: 'room__code', 'aria-live': 'polite' }, '·····');
     const status = h('p', { class: 'room__status is-wait' }, h('span', { class: 'room__dot', 'aria-hidden': 'true' }), h('span', null, 'Creating room…'));
@@ -527,6 +542,7 @@ export class Lobby extends Emitter {
       return buildGameConfig('host', opts.value, opts.preset, {
         sngFieldSize: humans + botCount, playerName, botCount, roomCode: H.code,
         players: H.players.map((p) => ({ ...p })), settings: this.settings.get(),
+        turnTimer: { ms: timer.value, bankMs: bank.value },
       });
     };
     H.changed = () => H.handlers.onChange?.(H.getConfig());
@@ -560,6 +576,7 @@ export class Lobby extends Emitter {
     start.addEventListener('click', () => {
       this.saved.host = opts.value;
       this.saved.hostBots = bots.value;
+      this.saved.hostTimer = { ms: timer.value, bankMs: bank.value };
       saveJSON(SETUP_KEY, this.saved);
       this.settings.set({ playerName: (name.value.trim() || 'Host').slice(0, 16) });
       const config = H.getConfig();
@@ -616,6 +633,11 @@ export class Lobby extends Emitter {
         h('section', { class: 'card-sec' },
           h('h3', { class: 'card-sec__title' }, 'You'),
           field(h('label', { for: 'host-name' }, 'Your name'), name)),
+        h('section', { class: 'card-sec' },
+          h('h3', { class: 'card-sec__title' }, 'Turn timer'),
+          field('Time per decision', timer),
+          field('Time bank', bank, { hint: 'per player, whole game' }),
+          h('p', { class: 'field__note' }, 'Online games always run a clock, so nobody can stall the table. When time runs out the player checks if possible, otherwise folds. Disconnected players keep their seat and chips.')),
         h('details', { class: 'card-sec details' },
           h('summary', { class: 'details__summary' }, h('span', { class: 'card-sec__title' }, 'Game settings'), settingsSummary, h('span', { class: 'details__chev', html: iconSvg('chevron', { size: 18 }) })),
           h('div', { class: 'details__body' }, opts.presetSection, opts.tableSection, opts.paceSection, opts.botSection)))),
@@ -631,7 +653,7 @@ export class Lobby extends Emitter {
    * handlers: { onJoin({ name, code }), onCancel(), onReady(ready), onLeave() }
    * prefill:  { code?, name? }   (main.js passes the ?room= URL parameter)
    * Returns a controller: setConnecting(text?)  setError(message)  setJoined({ roomCode, hostName?, players })
-   *                       setPlayers(players)  setReady(bool)  reset()  close()
+   *                       setPlayers(players)  setInfo(text)  setReady(bool)  reset()  close()
    */
   showJoin(handlers = {}, prefill = {}) {
     if (!this._join) this._buildJoin();
@@ -664,13 +686,15 @@ export class Lobby extends Emitter {
       h('span', { class: 'spinner spinner--lg', 'aria-hidden': 'true' }), connText,
       h('button', { type: 'button', class: 'btn btn--ghost', onclick: () => { J.handlers.onCancel?.(); J.reset(); } }, 'Cancel'));
     const roomCode = h('span', { class: 'join__room' });
+    const info = h('p', { class: 'join__info', hidden: true });
     const list = h('ul', { class: 'players', 'aria-label': 'Players in the room' });
     const readyBtn = h('button', { type: 'button', class: 'btn btn--felt btn--lg btn--block', 'aria-pressed': 'false' }, 'I’m ready');
     readyBtn.addEventListener('click', () => { J.ctl.setReady(!J.ready); J.handlers.onReady?.(J.ready); });
     const joined = h('div', { class: 'join__joined', hidden: true },
       h('section', { class: 'card-sec join__welcome' },
         h('p', { class: 'eyebrow' }, 'You’re in'), h('p', { class: 'join__title' }, 'Room ', roomCode),
-        h('p', { class: 'join__wait' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Waiting for the host to start the game…')),
+        h('p', { class: 'join__wait' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Waiting for the host to start the game…'),
+        info),
       h('section', { class: 'card-sec' }, h('h3', { class: 'card-sec__title' }, 'Players'), list),
       readyBtn,
       h('button', { type: 'button', class: 'btn btn--ghost btn--block', onclick: () => { J.handlers.onLeave?.(); J.reset(); } }, 'Leave room'));
@@ -699,16 +723,18 @@ export class Lobby extends Emitter {
       joined.hidden = s !== 'joined';
     };
     J.reset = () => { J.ready = false; readyBtn.setAttribute('aria-pressed', 'false'); readyBtn.textContent = 'I’m ready'; err.hidden = true; J.setState('form'); };
-    const renderPlayers = (players = []) => setChildren(list, players.map((p) => h('li', { class: 'player' },
+    const renderPlayers = (players = []) => setChildren(list, players.map((p) => h('li', { class: `player${p.connected === false ? ' is-away' : ''}` },
       h('span', { class: 'player__avatar', 'aria-hidden': 'true' }, (p.name || '?').charAt(0).toUpperCase()),
       h('span', { class: 'player__name' }, p.name, p.isHost ? h('span', { class: 'tag tag--gold' }, 'Host') : null, p.isYou ? h('span', { class: 'tag' }, 'You') : null),
-      h('span', { class: `player__ready ${p.ready || p.isHost ? 'is-ready' : ''}` }, p.ready || p.isHost ? 'Ready' : 'Not ready'))));
+      h('span', { class: `player__ready ${p.ready || p.isHost ? 'is-ready' : ''}` }, p.connected === false ? 'Disconnected' : (p.ready || p.isHost ? 'Ready' : 'Not ready')))));
 
     J.ctl = {
       setConnecting: (text) => { connText.textContent = text || `Connecting to room ${J.code.value}…`; J.setState('connecting'); },
       setError: (message) => { err.textContent = message; err.hidden = false; J.setState('form'); },
       setJoined: ({ roomCode: rc, players } = {}) => { roomCode.textContent = rc || J.code.value; renderPlayers(players); J.setState('joined'); },
       setPlayers: (players) => renderPlayers(players),
+      /** Waiting room: one line about the game the host prepared (NET), e.g. "SC · Day 1A · 6-max · 3 bots". */
+      setInfo: (text) => { info.textContent = text || ''; info.hidden = !text; },
       setReady: (v) => {
         J.ready = !!v;
         readyBtn.setAttribute('aria-pressed', String(J.ready));
