@@ -312,6 +312,7 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
     /** Clear per-game state: history, coach, overlays, action bar, HUD. */
     resetGame() {
       overlays.closeAll();
+      overlays.clearToasts();
       panels.close();
       actionbar.setIdle('');
       advice.hide();

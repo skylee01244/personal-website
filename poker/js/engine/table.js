@@ -7,9 +7,11 @@
 //
 // Rules implemented (details and rationale: change/0002-engine.md):
 //   Positions  - dead button: the BB moves to the next active player after last hand's BB;
-//                the SB is last hand's BB seat if that same player is still there and has
-//                chips, otherwise the SB is dead (no SB posted, sbSeat = null); the button
-//                moves to last hand's SB position (may be an empty seat). Heads-up: the
+//                the SB is last hand's BB seat, posted by whoever sits there with chips (a
+//                new player included, TDA "Breaking Tables"); if nobody does, the SB is dead
+//                (no SB posted, sbSeat = null); the button moves to last hand's SB position
+//                (may be an empty seat). A new player seated strictly between the button and
+//                the SB is not dealt in until the button passes them. Heads-up: the
 //                button posts the SB, acts first preflop and last postflop; the BB still
 //                moves forward one player, so nobody posts the BB twice in a row.
 //   Forced bets- anteType 'bb': the BB player posts the blind first, then the ante (= level
@@ -37,7 +39,8 @@
 //                betting is over before the river (at most one player can still act), every
 //                live hand is tabled ('reveal', reason 'allin') before the runout.
 //                muckLosers: a player whose hand is beaten, in every pot they contest, by a
-//                hand already shown mucks ('muck') instead of revealing.
+//                hand already shown mucks ('muck') instead of revealing - except when any
+//                live player is all-in (TDA Rule 16: all hands are tabled).
 //   Busts      - handEnd.busted lists players left with 0 chips, worst finish first: fewer
 //                chips at the start of the hand finishes lower; equal starting stacks are
 //                ordered by seat index (lower seat = lower finish).
@@ -181,7 +184,15 @@ export class HoldemTable {
       cards = this._rng.shuffle(makeDeck());
     }
 
-    const pos = this._positions(active);
+    let pos = this._positions(active);
+    if (pos.sitOut && pos.sitOut.length > 0 && active.size - pos.sitOut.length >= 2) {
+      for (const s of pos.sitOut) active.delete(s);
+      if (active.size === 2) {
+        // only two players are left to deal in: play it heads-up (button = SB, BB unchanged)
+        const other = [...active].find((s) => s !== pos.bb);
+        pos = { button: other, sbPos: other, sbSeat: other, bb: pos.bb };
+      }
+    }
     this._handNo += 1;
     const n = this._n;
     const level = { sb, bb, ante: anteType === 'none' ? 0 : ante };
@@ -291,9 +302,15 @@ export class HoldemTable {
     const dist = (s) => (((s - button) % n) + n) % n;
     const valid = button !== sbPos && sbPos !== bb && button !== bb && dist(sbPos) < dist(bb);
     if (valid) {
-      const occ = this._seats[sbPos];
-      const sbSeat = occ && occ.id === prev.bbId && isActive(sbPos) ? sbPos : null;
-      return { button, sbPos, sbSeat, bb };
+      // TDA (Breaking Tables): a new player takes on the position they sit in. Whoever sits
+      // in the SB position posts the SB, including a player who just arrived there. The
+      // SB is dead only when that seat has no player with chips. The one place a new
+      // player cannot be dealt in is strictly between the button and the SB: they sit
+      // out (sitOut) until the button passes them.
+      const sbSeat = isActive(sbPos) ? sbPos : null;
+      const sitOut = [];
+      for (let s = (button + 1) % n; s !== sbPos; s = (s + 1) % n) if (isActive(s)) sitOut.push(s);
+      return { button, sbPos, sbSeat, bb, sitOut };
     }
     // Irregular seating change (e.g. heads-up -> 3 players with the new player between the
     // button and the BB): keep the BB moving forward one player and seat SB/button behind it.
@@ -654,11 +671,15 @@ export class HoldemTable {
     const pots = this._computePots();
     for (const s of this._liveSeats()) this._handInfo(s); // fills p.hand.score
     const score = (s) => h.ps[s].hand.score;
+    // TDA Rule 16 (Face Up for All-Ins): once a player is all-in and all betting is over,
+    // every live hand is tabled, so nobody may muck - also when the all-in came on the river
+    // or a side pot was checked down to the river.
+    const allInShowdown = this._liveSeats().some((s) => h.ps[s].allIn);
     const shown = [];
     for (const s of this._showOrder()) {
       const p = h.ps[s];
       if (p.revealed) { shown.push(s); continue; }
-      if (this.muckLosers && shown.length > 0) {
+      if (this.muckLosers && !allInShowdown && shown.length > 0) {
         const beatenEverywhere = pots
           .filter((pot) => pot.eligible.includes(s))
           .every((pot) => shown.some((o) => pot.eligible.includes(o) && score(o) > score(s)));

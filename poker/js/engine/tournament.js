@@ -304,7 +304,16 @@ export class TournamentDirector {
       if (this.heroId !== null && b.id === this.heroId) heroOut = true;
       this._milestones(ev);
     }
-    if (heroOut || this.playersLeft <= 0) { this._end(ev); return ev; }
+    if (heroOut || this.playersLeft <= 0) {
+      // The hero is out. If only one player is left the event is decided: record the
+      // champion as well, so places 1..N are each assigned exactly once.
+      if (this.playersLeft === 1) {
+        const alive = seats.filter((s) => s && s.stack > 0 && !this._finishedIds.has(s.id));
+        if (alive.length === 1) this._recordWinner(alive[0]);
+      }
+      this._end(ev);
+      return ev;
+    }
 
     // 2. the rest of the field plays
     if (this.mode === 'mtt' && !this._finalTable && this._field.players >= 2) {

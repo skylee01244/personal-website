@@ -643,7 +643,10 @@ export class TableRenderer {
       sv.stack = p.stack; sv.dStack = p.stack;
     }
     for (const sv of this.seats) {
-      if (sv.occ && !listed.has(sv.seat) && (e.seats || []).length) this._clearSeat(sv);
+      // A seated player with chips who is not listed is SITTING OUT this hand (engine 0008: a new player
+      // between the button and the SB waits one hand): keep them seated, just not dealt in. Only clear
+      // unlisted seats that hold no chips (a bust the controller never announced).
+      if (sv.occ && !listed.has(sv.seat) && (e.seats || []).length && !(sv.stack > 0)) this._clearSeat(sv);
       sv.bet = 0; sv.dBet = 0; sv.folded = false; sv.allIn = false; sv.cards = null; sv.hasCards = false; sv.busted = false;
       sv.inHand = listed.has(sv.seat);
       this._resetHandVisuals(sv);

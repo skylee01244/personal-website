@@ -280,6 +280,11 @@ export class Overlays {
     }
   }
 
+  /** Remove every toast at once (a new game should not show the last game's busts). */
+  clearToasts() {
+    this.toasts.replaceChildren();
+  }
+
   /** Close every modal (e.g. when leaving the game). */
   closeAll() {
     for (const m of [...this._modals]) m.close(m.dismissValue);

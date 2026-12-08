@@ -87,7 +87,9 @@ async function startGame(config) {
     const mod = await import('./app/controller.js');
     ui.setBusy(null);
     if (typeof mod.startGame === 'function') {
-      controller = await mod.startGame({ ui, config, structures: structures.module });
+      // onExit: the game asks to go back to the lobby itself (results "Back to lobby", error overlay).
+      const onExit = () => { controller = null; ui.resetGame(); goHome(); };
+      controller = await mod.startGame({ ui, config, structures: structures.module, onExit });
     } else if (typeof mod.GameController === 'function') {
       controller = new mod.GameController({ ui, config, mode: config.kind === 'host' ? 'host' : 'single' });
       controller.start?.();

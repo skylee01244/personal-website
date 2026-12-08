@@ -1,0 +1,448 @@
+// Preflop strategy.
+//
+// Situations (from context.pre):
+//   facing an all-in / a call that commits half the stack -> vsAllIn: equity vs the
+//       estimated shove range (push model from the shover's seat) against pot odds + ICM
+//       premium + profile margin; multiway uses Monte Carlo.
+//   unopened, folded to me                -> firstIn: push/fold at <= pushFoldBB, otherwise
+//       a raise-first-in range by position (fromBtn) x profile, open sizes 2-2.3x deep,
+//       2.0-2.1x shallow, SB 2.3-3x, +1 BB per limper; open-shoves at 13-17 BB with hands
+//       that hate a 3-bet shove; limps only for limping profiles; SB completes sometimes.
+//   limpers in front                      -> iso-raise / over-limp / complete.
+//   BB with limpers                       -> raise for value or check (never fold).
+//   facing one open                       -> <= 26 BB: re-shove model (fold equity vs the
+//       opener's range and players behind) or fold, sometimes flat; deeper: 3-bet value
+//       (strength order, width tied to the opener's width), 3-bet bluffs (suited wheel aces,
+//       suited connectors), flat by equity x realization vs pot odds (BB defence gets the
+//       BB-ante odds), squeeze adjustments when there are callers.
+//   I opened and face a 3-bet / 4-bet     -> 4-bet value / bluff, shove when shallow, call by
+//       equity, else fold.
+//   cold facing a 3-bet+                  -> 4-bet/shove the top, rare calls.
+// AA and KK never fold preflop.
+
+import { classId, inTopProb, inTopProbWith, rangePct, CLASS_INFO, className } from './ranges.js';
+import { pfEquityHand, mcEquityVsClassRanges, STRENGTH_ORDER } from './equity.js';
+import { shoveModel, handShoveEV, shoveWidth, shoveChart } from './pushfold.js';
+import { openRangeOf, preflopRangeOf, shoveRangeOf, baseOpenWidth, BLUFF_3BET } from './rangeest.js';
+import { icmPremium, firstInWidthMult, bubblePressure, stackShape } from './icm.js';
+import { actsAfter } from './context.js';
+import {
+  clamp, raiseAction, allinAction, callAction, foldAction, realization, pct, bbs,
+} from './util.js';
+
+const AA = classId(12, 12, false), KK = classId(11, 11, false);
+// At or below this depth every profile plays strictly push/fold first in (no limps, no
+// min-raise-folds), apart from rare AA/KK min-raise traps.
+export const PUSH_FOLD_FLOOR = 10.5;
+// Minimum realised equity (equity x realization) for calling an open, whatever the margins.
+export const TRASH_FLOOR = 0.17;
+
+const strengthProb = (cls, w) => inTopProbWith(STRENGTH_ORDER.start, STRENGTH_ORDER.end, cls, w);
+
+function soft(x, width) {
+  const v = x / width + 0.5;
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+export function preflopDecide(ctx, B) {
+  const pre = ctx.pre;
+  const lr = pre.lastRaise;
+  let res;
+  const lrAllIn = lr && ctx.bySeat[lr.seat] && ctx.bySeat[lr.seat].allIn;
+  if (ctx.toCall > 0 && lr && (lrAllIn || ctx.toCall >= ctx.stack * 0.5)) res = vsAllIn(ctx, B);
+  else if (pre.nRaises === 0) {
+    if (ctx.toCall === 0) res = bbOption(ctx, B);
+    else if (pre.limpers.length === 0) res = firstIn(ctx, B);
+    else res = vsLimpers(ctx, B);
+  } else if (!pre.iRaised) {
+    res = pre.nRaises === 1 ? vsOpen(ctx, B) : vsColdRaises(ctx, B);
+  } else res = vsReraise(ctx, B);
+  // AA / KK never fold preflop
+  if ((ctx.cls === AA || ctx.cls === KK) && res.type === 'fold') {
+    res = ctx.canRaise ? allinAction(ctx, 'Premium pair: never fold') : callAction(ctx, 'Premium pair: never fold');
+  }
+  return res;
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+function noise(B, sd) {
+  return B.p.noise > 0 ? B.rng.normal(0, sd * (B.p.noise / 0.02)) : 0;
+}
+
+/** Caller margin for an opponent in the push model (population calls a bit tight). */
+function callerMargin(ctx, seat, B) {
+  let m = 0.025;
+  const t = ctx.tournament;
+  if (t) {
+    const pr = bubblePressure(t);
+    if (pr > 0) {
+      const p = ctx.bySeat[seat];
+      const ratio = (p.stack + (p.totalIn || 0)) / Math.max(1, t.avgStack || 1);
+      m += 0.08 * pr * stackShape(ratio);
+    }
+  }
+  if (B.p.exploit && B.opp) {
+    const c = B.opp.classify(ctx.bySeat[seat] && ctx.bySeat[seat].name);
+    if (c === 'station' || c === 'maniac') m -= 0.05;
+    else if (c === 'nit') m += 0.05;
+  }
+  return m;
+}
+
+/** ICM equity premium the hero pays when called by a player with `vTotal` chips. */
+function shovePremium(ctx, vTotal, B) {
+  const t = ctx.tournament;
+  if (!t || B.p.icm <= 0) return 0;
+  const pr = bubblePressure(t);
+  if (pr <= 0) return 0;
+  const avg = t.avgStack || ctx.stackTotal;
+  const ratio = (ctx.stack + (ctx.me.totalIn || 0)) / Math.max(1, avg);
+  const covers = vTotal >= ctx.stackTotal ? 1 : 0.45;
+  return 0.09 * B.p.icm * pr * stackShape(ratio) * covers;
+}
+
+/** Push-model situation for an all-in now: everyone live who can still call. */
+function shoveSituation(ctx, B, priors = {}) {
+  const villains = [];
+  const meIdx = ctx.order.indexOf(ctx.seat);
+  for (let k = 1; k < ctx.order.length; k++) {
+    const s = ctx.order[(meIdx + k) % ctx.order.length];
+    const p = ctx.bySeat[s];
+    if (!p || p.folded || p.allIn || s === ctx.seat) continue;
+    const v = { total: p.stack + p.bet, bet: p.bet, margin: callerMargin(ctx, s, B), prem: 0 };
+    v.prem = shovePremium(ctx, v.total, B);
+    if (priors[s]) { v.prior = priors[s].range; v.priorKey = priors[s].key; }
+    villains.push(v);
+  }
+  return { bb: ctx.bb, heroTotal: ctx.stackTotal, heroBet: ctx.myBet, pot: ctx.pot, villains };
+}
+
+function shoveEVFor(ctx, B, priors) {
+  const sit = shoveSituation(ctx, B, priors);
+  if (!sit.villains.length) return null;
+  const model = shoveModel(sit);
+  const h = handShoveEV(model, ctx.hole[0], ctx.hole[1]);
+  return { model, ev: h.ev, pFold: h.pFold, eqCalled: h.eqCalled };
+}
+
+function limperPriors(ctx) {
+  const pri = {};
+  for (const s of ctx.pre.limpers) {
+    const pos = ctx.pos[s] || {};
+    pri[s] = { range: preflopRangeOf(ctx, s, null), key: pos.blind === 'sb' ? 'sbcomplete' : 'limp' };
+  }
+  return pri;
+}
+
+function openWidth(ctx, B) {
+  const p = B.p;
+  const pos = ctx.myPos;
+  let w;
+  if (ctx.hu) w = 0.8 * Math.min(1.25, Math.max(0.55, p.openMult));
+  else if (pos.blind === 'sb') w = p.sbOpen;
+  else w = baseOpenWidth(pos, false) * p.openMult + p.openAdd;
+  w *= firstInWidthMult(ctx, p.icm);
+  if (ctx.effBB < 25) w *= 0.92;
+  if (p.exploit && B.opp && pos.fromBtn >= 0 && pos.fromBtn <= 1) {
+    // steal more vs tight blinds, less vs sticky ones
+    let adj = 1;
+    for (const s of ctx.order.slice(-2)) {
+      const c = B.opp.classify(ctx.bySeat[s] && ctx.bySeat[s].name);
+      if (c === 'nit') adj *= 1.1; else if (c === 'station' || c === 'maniac') adj *= 0.93;
+    }
+    w *= adj;
+  }
+  return clamp(w, 0.01, 0.95);
+}
+
+function openSizeBB(ctx, B) {
+  const effBB = ctx.effBB;
+  const sb = ctx.myPos.blind === 'sb';
+  let s;
+  if (effBB > 40) s = sb ? 3.0 : ctx.myPos.fromBtn >= 3 ? 2.3 : 2.2;
+  else if (effBB > 25) s = sb ? 2.6 : 2.1;
+  else s = sb ? 2.3 : 2.0;
+  s *= B.p.sizeOpen;
+  if (B.p.sizeTell > 0) {
+    if (strengthProb(ctx.cls, 0.035) > 0.5) s *= 1 + B.p.sizeTell;
+    else if (inTopProb(ctx.cls, 0.2) < 0.5) s *= 1 - 0.3 * B.p.sizeTell;
+  }
+  return Math.max(2, s);
+}
+
+function openRaise(ctx, B, why) {
+  const limpers = ctx.pre.limpers.length;
+  const sizeBB = openSizeBB(ctx, B) + limpers;
+  const to = sizeBB * ctx.bb;
+  if (to >= 0.42 * ctx.stackTotal) return allinAction(ctx, `${why} (a raise would commit me: shove)`);
+  return raiseAction(ctx, to, why);
+}
+
+// ---------------------------------------------------------------------------
+// situations
+// ---------------------------------------------------------------------------
+
+function pushFold(ctx, B, priors = {}, label = 'shove') {
+  const p = B.p;
+  const r = shoveEVFor(ctx, B, priors);
+  if (!r) return callAction(ctx, 'Nobody left to act');
+  const evBB = r.ev / ctx.bb;
+  const thr = p.pushAdj + noise(B, 0.15);
+  const prob = soft(evBB - thr, 0.4);
+  const chart = `${bbs(ctx.eff, ctx.bb)} ${ctx.myPos.label}: ${label} range ~${pct(shoveWidth(r.model))} (${shoveChart(r.model)})`;
+  const premium = ctx.cls === AA || ctx.cls === KK;
+  if (premium && ctx.effBB >= 7 && ctx.canRaise && B.rng.chance(0.04) && ctx.pre.nRaises === 0) {
+    return { ...raiseAction(ctx, 2 * ctx.bb, `Trap: min-raise ${className(ctx.cls)} at ${bbs(ctx.eff, ctx.bb)}`), chart };
+  }
+  if (B.rng.next() < prob) {
+    return { ...allinAction(ctx, `${bbs(ctx.eff, ctx.bb)} in ${ctx.myPos.label}: ${className(ctx.cls)} is a +EV ${label} (${evBB >= 0 ? '+' : ''}${evBB.toFixed(2)} BB vs folding)`), chart, evBB };
+  }
+  return { ...foldAction(ctx, `${bbs(ctx.eff, ctx.bb)} in ${ctx.myPos.label}: ${className(ctx.cls)} is outside the ${label} range (${evBB.toFixed(2)} BB)`), chart, evBB };
+}
+
+function firstIn(ctx, B) {
+  const p = B.p;
+  const cls = ctx.cls;
+  const pos = ctx.myPos;
+  if (ctx.effBB <= Math.max(PUSH_FOLD_FLOOR, p.pushFoldBB + noise(B, 0.6))) return pushFold(ctx, B);
+  const w = openWidth(ctx, B);
+  const inOpen = inTopProb(cls, w);
+  // 13-18 BB: open-shove hands that do not want to face a 3-bet shove
+  if (ctx.effBB <= 18 && p.pushAdj < 0.5 && strengthProb(cls, 0.05) < 0.5) {
+    const r = shoveEVFor(ctx, B, {});
+    if (r && r.ev / ctx.bb > 0.5 + p.pushAdj && (inOpen < 0.5 || B.rng.chance(0.5))) {
+      return { ...allinAction(ctx, `${bbs(ctx.eff, ctx.bb)} ${pos.label}: open-shove ${className(cls)} (+${(r.ev / ctx.bb).toFixed(2)} BB), too shallow to raise-fold`), chart: shoveChart(r.model) };
+    }
+  }
+  if (B.rng.next() < inOpen) {
+    return { ...openRaise(ctx, B, `${className(cls)} is in my ${pos.label} opening range (~${pct(w)})`), openWidth: w };
+  }
+  if (pos.blind === 'sb') {
+    const cw = p.limp > 0 ? 0.85 : 0.7;
+    if (B.rng.next() < p.sbComplete * inTopProb(cls, cw)) return callAction(ctx, 'Complete the small blind: cheap price vs the BB');
+    return foldAction(ctx, `${className(cls)}: fold the small blind`);
+  }
+  if (p.limp > 0 && B.rng.next() < p.limp * inTopProb(cls, p.limpWidth)) {
+    return callAction(ctx, `Limp ${className(cls)}`);
+  }
+  return foldAction(ctx, `${className(cls)} is outside my ${pos.label} opening range (~${pct(w)})`);
+}
+
+function vsLimpers(ctx, B) {
+  const p = B.p;
+  const cls = ctx.cls;
+  const nL = ctx.pre.limpers.length;
+  if (ctx.effBB <= Math.max(PUSH_FOLD_FLOOR, p.pushFoldBB + noise(B, 0.6))) return pushFold(ctx, B, limperPriors(ctx), 'shove over limps');
+  const iso = clamp(openWidth(ctx, B) * p.isoMult * (1 - 0.08 * (nL - 1)), 0.01, 0.9);
+  if (B.rng.next() < inTopProb(cls, iso)) {
+    const ip = ctx.myPos.fromBtn >= 0 && ctx.myPos.fromBtn <= 1;
+    const sizeBB = (3 + nL) * (ip ? 1 : 1.15) * Math.sqrt(p.sizeOpen);
+    const to = sizeBB * ctx.bb;
+    if (to >= 0.42 * ctx.stackTotal) return allinAction(ctx, `Isolate ${nL} limper(s): shove`);
+    return raiseAction(ctx, to, `Isolate ${nL} limper(s) with ${className(cls)}`);
+  }
+  const { pair, suited, hi, lo } = CLASS_INFO[cls];
+  const playable = pair || (suited && (hi - lo <= 2 || hi === 12)) || inTopProb(cls, 0.12) > 0.5;
+  const limpW = p.limpWidth > 0 ? p.limpWidth + 0.1 : 0.3;
+  if (B.rng.next() < p.overLimp * (playable || p.limpWidth > 0 ? 1 : 0) * inTopProb(cls, limpW)) {
+    return callAction(ctx, `Over-limp ${className(cls)} for implied odds`);
+  }
+  if (ctx.myPos.blind === 'sb' && B.rng.next() < p.sbComplete * inTopProb(cls, 0.6)) {
+    return callAction(ctx, 'Complete the small blind in a limped pot');
+  }
+  return foldAction(ctx, `${className(cls)}: fold behind limpers`);
+}
+
+function bbOption(ctx, B) {
+  const p = B.p;
+  const nL = ctx.pre.limpers.length;
+  const onlySB = nL === 1 && ctx.pos[ctx.pre.limpers[0]] && ctx.pos[ctx.pre.limpers[0]].blind === 'sb';
+  const w = clamp((onlySB ? 0.22 : 0.09) * Math.pow(p.threeBet, 0.7), 0.02, 0.5);
+  if (ctx.canRaise && B.rng.next() < strengthProb(ctx.cls, w)) {
+    if (ctx.effBB <= p.pushFoldBB) return allinAction(ctx, 'Shove over the limp(s) from the BB');
+    return raiseAction(ctx, (3.5 + nL) * ctx.bb, `Raise ${className(ctx.cls)} from the BB vs ${nL} limper(s)`);
+  }
+  return { type: 'check', why: 'Check my option in the big blind' };
+}
+
+function vsOpen(ctx, B) {
+  const p = B.p;
+  const cls = ctx.cls;
+  const pre = ctx.pre;
+  const lr = pre.lastRaise;
+  const opener = lr.seat;
+  const oPlayer = ctx.bySeat[opener];
+  const oRange = openRangeOf(ctx, opener, B);
+  const oWidth = rangePct(oRange);
+  const oTotal = oPlayer.stack + oPlayer.bet;
+  const effBB = Math.min(ctx.stackTotal, oTotal) / ctx.bb;
+  const nCallers = pre.callers.length;
+  const ipVsOpener = actsAfter(ctx, ctx.seat, opener);
+  const pos = ctx.myPos;
+  const premium = cls === AA || cls === KK;
+  const eq = pfEquityHand(ctx.hole[0], ctx.hole[1], oRange).eq;
+  const R = realization(cls, ipVsOpener && !pos.blind, 1 + nCallers, effBB);
+  let need = ctx.potOdds + (pos.blind === 'bb' ? p.bbMargin : p.flatMargin);
+  if (pos.blind === 'sb') need += 0.03;
+  need += 0.02 * ctx.behind.length * (pos.blind ? 0 : 1);
+  if (B.p.exploit && B.opp) {
+    const c = B.opp.classify(oPlayer.name);
+    if (c === 'maniac' || c === 'lag') need -= 0.02;
+    else if (c === 'nit') need += 0.03;
+  }
+  // Even the loosest profile never calls a raise with junk whose realised equity is below
+  // TRASH_FLOOR (e.g. 72o in the BB vs an UTG min-raise: 26% x 0.59 = 15%).
+  need = Math.max(need, TRASH_FLOOR);
+  const info = { equity: eq, potOdds: ctx.potOdds };
+
+  // ---- short: re-shove or fold (sometimes call with a great price) ----
+  if (effBB <= 26) {
+    const priors = { [opener]: { range: oRange, key: `open${(ctx.pos[opener] || {}).fromBtn}` } };
+    for (const s of pre.callers) priors[s] = { range: preflopRangeOf(ctx, s, B), key: 'flat' };
+    const r = shoveEVFor(ctx, B, priors);
+    const strong = strengthProb(cls, 0.03);
+    if (premium && effBB > 18 && ipVsOpener && B.rng.chance(0.08)) return { ...callAction(ctx, `Trap-flat ${className(cls)}`), ...info };
+    if (r) {
+      const evBB = r.ev / ctx.bb;
+      const thr = p.reshoveAdj + noise(B, 0.15);
+      if (strong >= 0.5 || B.rng.next() < soft(evBB - thr, 0.4)) {
+        return { ...allinAction(ctx, `${bbs(ctx.stackTotal, ctx.bb)} vs a ${pos.label === 'BB' ? 'steal' : 'raise'}: re-shove ${className(cls)} (${evBB >= 0 ? '+' : ''}${evBB.toFixed(2)} BB with fold equity)`), chart: `re-shove range ~${pct(shoveWidth(r.model))}: ${shoveChart(r.model)}`, ...info };
+      }
+    }
+    if (effBB > 12 && eq * R >= need + 0.03 && B.rng.next() < soft(eq * R - need - 0.03, 0.03)) {
+      return { ...callAction(ctx, `Call: ${pct(eq)} equity vs the opening range, need ~${pct(need)}`), ...info };
+    }
+    return { ...foldAction(ctx, `${className(cls)} is not strong enough to re-shove or call at ${bbs(ctx.stackTotal, ctx.bb)}`), ...info };
+  }
+
+  // ---- deep: 3-bet value / bluff, flat, fold ----
+  // value 3-bets: tight vs early opens (UTG ~13% -> QQ+/AK at TAG strength), wide vs the button
+  let valueW = clamp(0.2 * Math.pow(oWidth, 1.25) * p.threeBet, 0.01, 0.3);
+  if (nCallers > 0) valueW *= 0.85;
+  let v3 = strengthProb(cls, valueW);
+  if (premium) v3 = ipVsOpener && B.rng.chance(p.slowplay * 0.5) ? 0 : 1;
+  if (B.rng.next() < v3) return { ...threeBet(ctx, B, lr, ipVsOpener, `3-bet ${className(cls)} for value vs a ~${pct(oWidth)} range`), ...info };
+  const cand = BLUFF_3BET[cls];
+  if (cand > 0 && ctx.canRaise) {
+    const late = (ctx.pos[opener] || {}).fromBtn <= 1;
+    const prob = p.threeBetBluff * cand * (late ? 1.4 : 0.6) * (nCallers ? 0.6 : 1) * (ipVsOpener ? 1 : 0.8);
+    if (B.rng.next() < prob) return { ...threeBet(ctx, B, lr, ipVsOpener, `3-bet bluff with ${className(cls)} (blockers / playability)`), ...info };
+  }
+  if (premium) return { ...callAction(ctx, `Flat ${className(cls)} to trap`), ...info };
+  const x = eq * R - need;
+  if (B.rng.next() < soft(x, 0.03)) {
+    return { ...callAction(ctx, `Call: ${pct(eq)} equity vs the opener's ~${pct(oWidth)} range (x${R.toFixed(2)} realization) vs ${pct(ctx.potOdds)} pot odds`), ...info };
+  }
+  return { ...foldAction(ctx, `Fold ${className(cls)}: ${pct(eq)} equity vs the opening range is not enough at this price`), ...info };
+}
+
+function threeBet(ctx, B, lr, ip, why) {
+  const nCallers = ctx.pre.callers.length;
+  let mult = ip ? 3.0 : ctx.myPos.blind ? 3.8 : 3.4;
+  mult *= B.p.size3bet;
+  const to = lr.to * mult + nCallers * lr.to;
+  if (to >= 0.4 * ctx.stackTotal) return allinAction(ctx, `${why} (shove: a 3-bet would commit me)`);
+  return raiseAction(ctx, to, why);
+}
+
+function vsReraise(ctx, B) {
+  const p = B.p;
+  const cls = ctx.cls;
+  const pre = ctx.pre;
+  const lr = pre.lastRaise;
+  const villain = ctx.bySeat[lr.seat];
+  const vRange = preflopRangeOf(ctx, lr.seat, B);
+  const vWidth = rangePct(vRange);
+  const vTotal = villain.stack + villain.bet;
+  const effBB = Math.min(ctx.stackTotal, vTotal) / ctx.bb;
+  const ip = actsAfter(ctx, ctx.seat, lr.seat);
+  const eq = pfEquityHand(ctx.hole[0], ctx.hole[1], vRange).eq;
+  const R = realization(cls, ip, 1, effBB);
+  const premium = cls === AA || cls === KK;
+  const info = { equity: eq, potOdds: ctx.potOdds };
+  let need = ctx.potOdds + p.threeBetCallMargin + 0.02 * ctx.behind.length;
+  if (p.exploit && B.opp) {
+    const c = B.opp.classify(villain.name);
+    if (c === 'maniac' || c === 'lag') need -= 0.03; else if (c === 'nit') need += 0.04;
+  }
+  if (pre.nRaises === 2) {
+    const valueW = clamp(vWidth * 0.35 * p.fourBet, 0.012, 0.1);
+    if (premium || B.rng.next() < strengthProb(cls, valueW)) {
+      if (effBB <= 45) return { ...allinAction(ctx, `4-bet shove ${className(cls)} for value vs a ~${pct(vWidth)} 3-bet range`), ...info };
+      return { ...raiseAction(ctx, lr.to * (ip ? 2.25 : 2.5), `4-bet ${className(cls)} for value`), ...info };
+    }
+    const bluffCand = CLASS_INFO[cls].suited && CLASS_INFO[cls].hi === 12 && CLASS_INFO[cls].lo <= 3;
+    if (bluffCand && effBB > 45 && B.rng.chance(p.fourBetBluff)) {
+      return { ...raiseAction(ctx, lr.to * (ip ? 2.25 : 2.5), `4-bet bluff with ${className(cls)} (ace blocker)`), ...info };
+    }
+    if (B.rng.next() < soft(eq * R - need, 0.03)) return { ...callAction(ctx, `Call the 3-bet: ${pct(eq)} equity vs the 3-bet range, need ~${pct(need)}`), ...info };
+    return { ...foldAction(ctx, `Fold to the 3-bet: ${pct(eq)} equity vs a ~${pct(vWidth)} range`), ...info };
+  }
+  const valueW = clamp(vWidth * 0.5 * p.fourBet, 0.008, 0.06);
+  if (premium || B.rng.next() < strengthProb(cls, valueW)) return { ...allinAction(ctx, `Get it in with ${className(cls)} vs the 4-bet`), ...info };
+  if (B.rng.next() < soft(eq - need - 0.02, 0.03)) return { ...callAction(ctx, `Call: ${pct(eq)} equity is enough at this price`), ...info };
+  return { ...foldAction(ctx, `Fold to the 4-bet: ${pct(eq)} equity vs a ~${pct(vWidth)} range`), ...info };
+}
+
+function vsColdRaises(ctx, B) {
+  const p = B.p;
+  const cls = ctx.cls;
+  const lr = ctx.pre.lastRaise;
+  const villain = ctx.bySeat[lr.seat];
+  const vRange = preflopRangeOf(ctx, lr.seat, B);
+  const vTotal = villain.stack + villain.bet;
+  const effBB = Math.min(ctx.stackTotal, vTotal) / ctx.bb;
+  const eq = pfEquityHand(ctx.hole[0], ctx.hole[1], vRange).eq;
+  const ip = actsAfter(ctx, ctx.seat, lr.seat);
+  const R = realization(cls, ip, 2, effBB);
+  const info = { equity: eq, potOdds: ctx.potOdds };
+  const valueW = clamp(0.02 * p.fourBet, 0.006, 0.06);
+  if (cls === AA || cls === KK || B.rng.next() < strengthProb(cls, valueW)) {
+    if (effBB <= 50) return { ...allinAction(ctx, `Cold 4-bet shove ${className(cls)}`), ...info };
+    return { ...raiseAction(ctx, lr.to * 2.4, `Cold 4-bet ${className(cls)} for value`), ...info };
+  }
+  const need = ctx.potOdds + p.threeBetCallMargin + 0.05 + 0.02 * ctx.behind.length;
+  if (B.rng.next() < soft(eq * R - need, 0.03)) return { ...callAction(ctx, `Cold-call: ${pct(eq)} equity vs the raiser's range`), ...info };
+  return { ...foldAction(ctx, `Fold ${className(cls)} to a raise and re-raise`), ...info };
+}
+
+function vsAllIn(ctx, B) {
+  const p = B.p;
+  const cls = ctx.cls;
+  const lr = ctx.pre.lastRaise;
+  const shover = ctx.bySeat[lr.seat];
+  const range = shover.allIn ? shoveRangeOf(ctx, lr.seat, lr.idx, B) : preflopRangeOf(ctx, lr.seat, B);
+  // other players already in for the full amount (callers after the raise)
+  const others = ctx.opps.filter((o) => o.seat !== lr.seat && !o.folded && ctx.pre.callers.includes(o.seat));
+  let eq;
+  if (others.length === 0) eq = pfEquityHand(ctx.hole[0], ctx.hole[1], range).eq;
+  else {
+    const ranges = [range, ...others.map((o) => preflopRangeOf(ctx, o.seat, B))];
+    eq = mcEquityVsClassRanges(ctx.hole, [], ranges, Math.round(p.iters * 0.8), B.mcRng || B.rng).eq;
+  }
+  const prem = icmPremium(ctx, lr.seat, p.icm);
+  let margin = p.callShoveMargin + 0.025 * ctx.behind.length;
+  if (p.exploit && B.opp) {
+    const c = B.opp.classify(shover.name);
+    if (c === 'maniac') margin -= 0.03; else if (c === 'nit') margin += 0.03;
+  }
+  const need = ctx.potOdds + prem + margin;
+  const toCallBB = ctx.toCall / ctx.bb;
+  const icmNote = prem > 0.005 ? ` (+${pct(prem)} ICM)` : '';
+  const info = { equity: eq, potOdds: ctx.potOdds, icm: prem };
+  const premium = cls === AA || cls === KK;
+  const x = eq - need + noise(B, 0.02);
+  if (premium || B.rng.next() < soft(x, 0.03)) {
+    if (ctx.canRaise && ctx.behind.length > 0 && eq > need + 0.12 && !shover.allIn) {
+      return { ...allinAction(ctx, `Shove: ${pct(eq)} equity vs ${pct(need)} needed`), ...info };
+    }
+    if (ctx.canRaise && shover.allIn && ctx.behind.length > 0 && eq > need + 0.15 && ctx.stack > ctx.toCall * 1.5) {
+      return { ...allinAction(ctx, `Isolate: ${pct(eq)} equity vs the all-in`), ...info };
+    }
+    return { ...callAction(ctx, `Call ${toCallBB.toFixed(1)} BB: ${pct(eq)} equity vs the shove range, need ${pct(need)}${icmNote}`), ...info };
+  }
+  return { ...foldAction(ctx, `Fold: ${pct(eq)} equity vs the shove range, need ${pct(need)}${icmNote}`), ...info };
+}

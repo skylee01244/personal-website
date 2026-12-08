@@ -165,6 +165,21 @@ export class ActionBar extends Emitter {
     if (this.state === 'size') this._setState('act');
   }
 
+  /**
+   * The hero's hole cards, shown small in the bet sheet header: on portrait phones the sheet covers the
+   * bottom of the table, where the hero's cards are drawn. cards = ['As','Kd'] or null; fourColor follows
+   * the deck setting. (Added by the integration, change 0006.)
+   */
+  setHoleCards(cards, { fourColor = false } = {}) {
+    const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
+    const ok = Array.isArray(cards) && cards.length === 2 && cards.every((c) => typeof c === 'string' && c.length === 2);
+    this.sCards.replaceChildren(...(ok ? cards.map((c) => h('span', { class: `mcard mcard--${c[1]}` },
+      c[0] === 'T' ? '10' : c[0], h('i', { 'aria-hidden': 'true' }, SUIT[c[1]] || ''))) : []));
+    this.sCards.hidden = !ok;
+    this.sCards.setAttribute('aria-label', ok ? `Your cards: ${cards.join(' ')}` : '');
+    this.sheetEl.classList.toggle('is-4c', !!fourColor);
+  }
+
   destroy() {
     document.removeEventListener('keydown', this._onKey);
     this._stopTimer();
@@ -215,6 +230,7 @@ export class ActionBar extends Emitter {
     this.sPct = h('span', { class: 'betsheet__pct' });
     this.sMin = h('span');
     this.sMax = h('span');
+    this.sCards = h('span', { class: 'betsheet__cards', role: 'img', hidden: true });
     this.sChips = h('div', { class: 'betsheet__chips', role: 'group', 'aria-label': 'Quick sizes' });
     this.sRange = h('input', { type: 'range', class: 'betsheet__range', min: '0', max: '1000', step: '1', 'aria-label': 'Bet size' });
     const stepBtn = (dir) => h('button', {
@@ -224,7 +240,7 @@ export class ActionBar extends Emitter {
     this.sheetEl = h('div', { class: 'betsheet', role: 'group', 'aria-label': 'Choose your bet size', 'aria-hidden': 'true' },
       h('div', { class: 'betsheet__head' },
         h('label', { class: 'betsheet__amount' }, this.sVerb, h('span', { class: 'betsheet__field' }, this.sInput, this.sBB)),
-        h('div', { class: 'betsheet__meta' }, this.sPot, this.sPct)),
+        h('div', { class: 'betsheet__meta' }, this.sCards, this.sPot, this.sPct)),
       this.sChips,
       h('div', { class: 'betsheet__slider' }, stepBtn(-1),
         h('div', { class: 'betsheet__track' }, this.sRange,

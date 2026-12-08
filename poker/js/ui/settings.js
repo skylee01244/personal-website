@@ -19,9 +19,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   showM: true,            // practice aid: M-ratio / BB stack readout on your turn
   showHints: false,       // practice aid: coach hints (equity, suggested action)
   sidePanel: true,        // desktop: keep the hand-history side panel open
+  shotClock: false,       // live shot clock on your decisions: 30 s plus a 60 s time bank (js/app/controller.js)
 });
 
-const BOOL_KEYS = ['fourColor', 'sound', 'haptics', 'confirmFold', 'showPotOdds', 'showM', 'showHints', 'sidePanel'];
+const BOOL_KEYS = ['fourColor', 'sound', 'haptics', 'confirmFold', 'showPotOdds', 'showM', 'showHints', 'sidePanel', 'shotClock'];
 
 /** Validate/normalise a (possibly partial or corrupt) settings object. */
 export function normaliseSettings(input) {
@@ -106,6 +107,7 @@ export function renderSettingsForm(settings, { groups = ['display', 'aids', 'tab
     blocks.push(h('div', { class: 'form-block' },
       h('h4', { class: 'form-block__title' }, 'Controls'),
       bindToggle('confirmFold', 'Confirm folds when checking is free'),
+      bindToggle('shotClock', 'Live shot clock', '30 s per decision plus a 60 s time bank; time out = check or fold'),
       bindToggle('sidePanel', 'Hand history side panel', 'Desktop and wide screens'),
     ));
   }
