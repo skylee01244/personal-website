@@ -1,7 +1,7 @@
 {
-  "name": "Incheon Poker Practice",
-  "short_name": "Poker",
-  "description": "Practise the Infinity Poker Incheon 2027 Somuchpoker Championship format against bots or with friends.",
+  "name": "All In · Texas Hold’em",
+  "short_name": "All In",
+  "description": "Texas Hold’em tournaments in your browser: play solo against bots, or open a private table for your friends.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

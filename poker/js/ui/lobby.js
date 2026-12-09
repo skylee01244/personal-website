@@ -1,11 +1,14 @@
-// Lobby screens: home (mode choice + countdown), single-player setup, host lobby, join screen.
+// Lobby screens: home (the "All In" start screen), single-player setup, host lobby, join screen.
 // Presets are INJECTED (they come from js/config/structures.js, owned by the engine).
 import { h, Emitter, setChildren, loadJSON, saveJSON, copyText } from './dom.js';
-import { iconSvg, brandChipSvg } from './icons.js';
+import { iconSvg, heroArtSvg } from './icons.js';
 import { segmented, stepper, field } from './controls.js';
 import { renderSettingsForm } from './settings.js';
-import { chips, krw, krwCompact, countdownParts, plural } from './format.js';
-import { EVENT_START_MS } from './info.js';
+import { chips, krwCompact, plural } from './format.js';
+
+/** The app's name and descriptor (change 0017). index.html and manifest.webmanifest carry the same strings. */
+export const APP_NAME = 'All In';
+export const APP_KIND = 'Texas Hold’em';
 
 export const SETUP_KEY = 'poker.setup.v1';
 
@@ -291,7 +294,7 @@ class GameOptions extends Emitter {
     }
     const lm = p?.levelMinutes || 20;
     this.paceNote.textContent = {
-      live: `About 30 hands an hour, like a live full-ring table: a ${lm}-minute level lasts ${liveHandsPerLevel(lm)} hands, so you see exactly as many hands per level as you will in Incheon.`,
+      live: `About 30 hands an hour, like a live full-ring table: a ${lm}-minute level lasts ${liveHandsPerLevel(lm)} hands, so you see exactly as many hands per level as you would at a live tournament.`,
       fast: `Levels go up every ${FAST_HANDS_PER_LEVEL} hands: the whole structure in one sitting.`,
       clock: `Levels last ${lm} real minutes. Breaks are real too (you can skip them).`,
     }[this.v.paceMode];
@@ -354,7 +357,6 @@ export class Lobby extends Emitter {
     this.saved = loadJSON(SETUP_KEY, {}) || {};
     this._homeResolve = null;
     this._setupResolve = null;
-    this._countdownTimer = null;
     this._buildHome();
   }
 
@@ -366,63 +368,61 @@ export class Lobby extends Emitter {
 
   // ================================================================= HOME
 
-  /** Show the home screen. Resolves with the chosen mode: 'single' | 'host' | 'join'. */
+  /** Show the home screen. Resolves with the chosen mode: 'single' | 'host' | 'join' | 'resume'. */
   showHome() {
     this._show('home');
-    this._tickCountdown();
-    clearInterval(this._countdownTimer);
-    this._countdownTimer = setInterval(() => this._tickCountdown(), 20000);
     this._homeResolve?.(null);
     return new Promise((resolve) => { this._homeResolve = resolve; });
   }
 
   _chooseMode(mode) {
-    clearInterval(this._countdownTimer);
     const r = this._homeResolve;
     this._homeResolve = null;
     r?.(mode);
     this.emit('mode', mode);
   }
 
+  /**
+   * The start screen (change 0017): the "All In" name, a fanned A♠ K♥ over two chip stacks, a short welcome and
+   * three plain choices. "Play solo" is the one primary action; "Host a table" and "Join a table" sit side by
+   * side under it. A saved tournament adds the "Resume tournament" card on top (setResume), which then takes the
+   * primary (gold) style and "Play solo" steps down to the quiet style. The festival facts and the Day 1A
+   * countdown live in the Tournament info panel (js/ui/info.js), behind the top-left button.
+   * The data-mode values (single, host, join, resume) and the _chooseMode flow are unchanged: e2e tests use them.
+   */
   _buildHome() {
-    const mode = (id, ico, title, sub, primary) => h('button', {
-      type: 'button', class: `mode${primary ? ' mode--primary' : ''}`, dataset: { mode: id }, onclick: () => this._chooseMode(id),
+    const mode = (id, ico, title, sub, cls) => h('button', {
+      type: 'button', class: `mode ${cls}`, dataset: { mode: id }, onclick: () => this._chooseMode(id),
     },
-    h('span', { class: 'mode__icon', html: iconSvg(ico, { size: 26 }) }),
+    h('span', { class: 'mode__icon', html: iconSvg(ico, { size: 24 }) }),
     h('span', { class: 'mode__text' }, h('span', { class: 'mode__title' }, title), h('span', { class: 'mode__sub' }, sub)),
     h('span', { class: 'mode__chev', html: iconSvg('chevron', { size: 20 }) }));
 
-    this.cd = {
-      d: h('b'), hrs: h('b'), m: h('b'),
-      wrap: null, done: h('p', { class: 'countdown__done', hidden: true }, 'Shuffle up and deal — the event is under way!'),
-    };
-    const unit = (b, label) => h('span', { class: 'countdown__unit' }, b, h('small', null, label));
     // QA-05: "Resume tournament" card, filled by setResume() when a saved single-player game exists
     this.resumeEl = h('section', { class: 'resume', hidden: true, 'aria-label': 'Saved tournament' });
-    this.cd.wrap = h('div', { class: 'countdown__units', role: 'timer', 'aria-live': 'off' }, unit(this.cd.d, 'days'), unit(this.cd.hrs, 'hours'), unit(this.cd.m, 'min'));
 
-    const home = h('div', { class: 'home' },
-      h('div', { class: 'home__top' },
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Tournament info', title: 'Tournament info', html: iconSvg('info'), onclick: () => this._openPanel('info') }),
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Settings', title: 'Settings', html: iconSvg('settings'), onclick: () => this._openPanel('settings') })),
+    this.homeEl = h('div', { class: 'home' },
+      h('header', { class: 'home__top' },
+        h('button', {
+          type: 'button', class: 'home__info', title: 'Blind structures, payouts and the live event',
+          html: `${iconSvg('info', { size: 18 })}<span>Tournament info</span>`, onclick: () => this._openPanel('info'),
+        }),
+        h('button', { type: 'button', class: 'icon-btn home__settings', 'aria-label': 'Settings', title: 'Settings', html: iconSvg('settings'), onclick: () => this._openPanel('settings') })),
       h('div', { class: 'home__hero' },
-        h('div', { class: 'home__chip', html: brandChipSvg(84) }),
-        h('p', { class: 'eyebrow' }, 'Infinity Poker Incheon 2027'),
-        h('h1', { class: 'home__title' }, 'Incheon Poker', h('span', null, ' Practice')),
-        h('p', { class: 'home__tagline' }, 'Train for the Somuchpoker Championship: 30,000 stack, ₩600K buy-in, ₩50M GTD.'),
-        h('div', { class: 'countdown' },
-          this.cd.wrap, this.cd.done,
-          h('p', { class: 'countdown__where' },
-            h('span', { html: iconSvg('calendar', { size: 15 }) }), ' Day 1A · Thu 5 Mar 2027, 12:00',
-            h('span', { class: 'dot', 'aria-hidden': 'true' }, '·'),
-            h('span', { html: iconSvg('pin', { size: 15 }) }), ' Paradise City'))),
-      h('nav', { class: 'modes', 'aria-label': 'Choose a mode' },
+        h('div', { class: 'home__art', html: heroArtSvg() }),
+        h('h1', { class: 'home__title' },
+          h('span', { class: 'home__name' }, APP_NAME),
+          ' ', // read as "All In Texas Hold’em", not "All InTexas…" (the flex layout ignores the space)
+          h('span', { class: 'home__kind' }, APP_KIND)),
+        h('p', { class: 'home__welcome' }, 'Pull up a seat.'),
+        h('p', { class: 'home__tagline' }, 'Play a tournament against bots, or open a private table for friends.')),
+      h('nav', { class: 'modes', 'aria-label': 'Choose how to play' },
         this.resumeEl,
-        mode('single', 'spade', 'Tournament practice', 'Solo vs bots · the exact SC format', true),
-        mode('host', 'users', 'Play with friends — Host', 'Create a room, add bots, share the link'),
-        mode('join', 'join', 'Join friends', 'Enter a room code from the host')),
-      h('p', { class: 'home__foot' }, 'Blind ladder and level times are estimates until the official structure is published.'));
-    setChildren(this.screens.home, h('div', { class: 'screen__scroll' }, home));
+        mode('single', 'spade', 'Play solo', 'A tournament against bots', 'mode--primary mode--play'),
+        h('div', { class: 'modes__pair' },
+          mode('host', 'users', 'Host a table', 'Friends and bots', 'mode--tile'),
+          mode('join', 'join', 'Join a table', 'With a room code', 'mode--tile'))));
+    setChildren(this.screens.home, h('div', { class: 'screen__scroll' }, this.homeEl));
   }
 
   /**
@@ -434,6 +434,7 @@ export class Lobby extends Emitter {
     if (!info) {
       this.resumeEl.hidden = true;
       this.resumeEl.replaceChildren();
+      this.homeEl.classList.remove('has-resume');
       return;
     }
     const label = `Resume tournament${info.detail ? ` (${info.detail})` : ''}`;
@@ -442,26 +443,17 @@ export class Lobby extends Emitter {
         type: 'button', class: 'mode mode--primary mode--resume', dataset: { mode: 'resume' }, 'aria-label': label,
         onclick: () => this._chooseMode('resume'),
       },
-      h('span', { class: 'mode__icon', html: iconSvg('history', { size: 26 }) }),
+      h('span', { class: 'mode__icon', html: iconSvg('history', { size: 24 }) }),
       h('span', { class: 'mode__text' },
         h('span', { class: 'mode__title' }, 'Resume tournament'),
-        h('span', { class: 'mode__sub' }, info.detail || info.title || ''),
-        h('span', { class: 'resume__meta' }, [info.title, info.ago].filter(Boolean).join(' · '))),
+        h('span', { class: 'mode__sub' }, info.detail || resumeFormat(info.title) || ''),
+        h('span', { class: 'resume__meta' }, [resumeFormat(info.title), info.ago].filter(Boolean).join(' · '))),
       h('span', { class: 'mode__chev', html: iconSvg('chevron', { size: 20 }) })),
       h('div', { class: 'resume__foot' },
-        h('span', { class: 'resume__note' }, 'Starting a new tournament replaces it.'),
+        h('span', { class: 'resume__note' }, 'A new tournament replaces it.'),
         h('button', { type: 'button', class: 'btn btn--ghost btn--sm resume__discard', onclick: () => this.emit('discard') }, 'Discard')));
     this.resumeEl.hidden = false;
-  }
-
-  _tickCountdown() {
-    const p = countdownParts(EVENT_START_MS, Date.now());
-    this.cd.wrap.hidden = p.done;
-    this.cd.done.hidden = !p.done;
-    this.cd.d.textContent = String(p.days);
-    this.cd.hrs.textContent = String(p.hours).padStart(2, '0');
-    this.cd.m.textContent = String(p.minutes).padStart(2, '0');
-    this.cd.wrap.setAttribute('aria-label', `${p.days} days, ${p.hours} hours and ${p.minutes} minutes until Day 1A`);
+    this.homeEl.classList.add('has-resume');
   }
 
   // ================================================================= SINGLE-PLAYER SETUP
@@ -516,7 +508,7 @@ export class Lobby extends Emitter {
       renderSettingsForm(this.settings, { groups: ['display', 'aids'] }));
 
     setChildren(this.screens.setup,
-      topbar('Tournament practice', back),
+      topbar('New tournament', back),
       h('div', { class: 'screen__scroll' }, h('div', { class: 'screen__inner setup' },
         opts.presetSection,
         h('div', { class: 'setup__grid' }, opts.tableSection, opts.paceSection, opts.botSection, you, display))),
@@ -571,7 +563,7 @@ export class Lobby extends Emitter {
       this.overlays?.toast(ok ? 'Invite link copied' : 'Copy failed — select the link and copy it', { kind: ok ? 'success' : 'warn', icon: ok ? 'check' : 'info' });
     });
     shareBtn.addEventListener('click', async () => {
-      try { await navigator.share({ title: 'Incheon Poker Practice', text: `Join my poker table — room ${H.code}`, url: H.url }); } catch { /* cancelled */ }
+      try { await navigator.share({ title: `${APP_NAME} · ${APP_KIND}`, text: `Join my poker table on ${APP_NAME}: room ${H.code}`, url: H.url }); } catch { /* cancelled */ }
     });
 
     const list = h('ul', { class: 'players', 'aria-label': 'Players in the room' });
@@ -680,13 +672,13 @@ export class Lobby extends Emitter {
     };
 
     setChildren(this.screens.host,
-      topbar('Host a game', back),
+      topbar('Host a table', back),
       h('div', { class: 'screen__scroll' }, h('div', { class: 'screen__inner host' },
         h('section', { class: 'card-sec room' },
           h('p', { class: 'eyebrow' }, 'Room code'),
           codeEl, status,
           h('div', { class: 'room__share' }, link, copyBtn, shareBtn),
-          h('p', { class: 'field__note' }, 'Friends open the link (or enter the code under “Join friends”).')),
+          h('p', { class: 'field__note' }, 'Friends open the link (or enter the code under “Join a table”).')),
         h('section', { class: 'card-sec' },
           h('h3', { class: 'card-sec__title' }, 'Players'),
           list,
@@ -809,7 +801,7 @@ export class Lobby extends Emitter {
 
     const back = () => { J.handlers.onCancel?.(); this.emit('back', 'join'); };
     setChildren(this.screens.join,
-      topbar('Join friends', back),
+      topbar('Join a table', back),
       h('div', { class: 'screen__scroll' }, h('div', { class: 'screen__inner join' },
         h('div', { class: 'join__intro' },
           h('span', { class: 'join__icon', html: iconSvg('join', { size: 28 }) }),
@@ -819,7 +811,16 @@ export class Lobby extends Emitter {
     J.setState('form');
   }
 
-  destroy() { clearInterval(this._countdownTimer); }
+  destroy() {}
+}
+
+/**
+ * The saved game's format for the home screen's Resume card. The festival preset names are shortened to "SC · …"
+ * by describeSave() (js/app/save.js); the start screen carries no festival branding (change 0017), so the "SC · "
+ * prefix is dropped there: "SC · Day 1C Turbo" -> "Day 1C Turbo". Other names ("Main Event · Day 2") are kept.
+ */
+export function resumeFormat(title) {
+  return String(title || '').replace(/^SC · /, '').replace(/^Somuchpoker Championship(?: - | · )/, '');
 }
 
 export function normaliseCode(s) {

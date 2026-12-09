@@ -1,8 +1,10 @@
-// Tournament info panel: the real event's facts (docs/TOURNAMENT-FORMAT.md), this game's settings,
-// the blind structure (current level highlighted) and the payout table.
+// Tournament info panel: the countdown to the real event's Day 1A, the real event's facts
+// (docs/TOURNAMENT-FORMAT.md), this game's settings, the blind structure (current level highlighted) and the
+// payout table. Since change 0017 the countdown lives here (it used to be on the home screen).
 import { h, setChildren } from './dom.js';
 import { segmented } from './controls.js';
-import { chips, krw, krwCompact, blinds, ante, pct } from './format.js';
+import { iconSvg } from './icons.js';
+import { chips, krw, krwCompact, blinds, ante, pct, countdownParts } from './format.js';
 
 /** Facts about the target event (official unless listed under `estimates`). Source: docs/TOURNAMENT-FORMAT.md. */
 export const EVENT_FACTS = Object.freeze({
@@ -32,6 +34,8 @@ export const EVENT_FACTS = Object.freeze({
 
 /** Kick-off of Day 1A, 5 Mar 2027 12:00 KST (UTC+9). */
 export const EVENT_START_MS = Date.UTC(2027, 2, 5, 3, 0, 0);
+/** How often the open panel refreshes the countdown (it shows whole minutes). */
+const COUNTDOWN_TICK_MS = 20000;
 
 /**
  * Normalise a payouts list into rows { from, to, amount }, merging consecutive places with equal prizes.
@@ -84,8 +88,55 @@ export class InfoPanel {
     });
     this.panes = { event: h('div', { class: 'info-pane' }), blinds: h('div', { class: 'info-pane' }), payouts: h('div', { class: 'info-pane' }) };
     this.el = h('div', { class: 'info' }, this.tabs, this.panes.event, this.panes.blinds, this.panes.payouts);
+    this._cdTimer = null;
+    this.cd = this._buildCountdown();
     this.showTab('event');
     this._render();
+  }
+
+  /**
+   * The Day 1A countdown card (moved here from the home screen in change 0017). It sits at the top of the Event
+   * tab. showTab() refreshes it (the facade calls showTab whenever the panel opens) and starts a ticker that
+   * stops by itself once the panel is closed again (its sheet is aria-hidden), so nothing runs in the background.
+   */
+  _buildCountdown() {
+    const f = EVENT_FACTS;
+    const d = h('b'), hrs = h('b'), m = h('b');
+    const unit = (b, label) => h('span', { class: 'countdown__unit' }, b, h('small', null, label));
+    const units = h('div', { class: 'countdown__units', role: 'timer', 'aria-live': 'off' }, unit(d, 'days'), unit(hrs, 'hours'), unit(m, 'min'));
+    const done = h('p', { class: 'countdown__done', hidden: true }, 'Shuffle up and deal: the event is under way.');
+    const [day, when] = f.schedule[0];
+    const el = h('section', { class: 'info-card info-card--countdown countdown' },
+      h('h3', { class: 'info-card__title' }, 'Next live event'),
+      h('p', { class: 'countdown__event' }, `${f.event.replace(/ \(Event #\d+\)$/, '')} · ${day}`),
+      units, done,
+      h('p', { class: 'countdown__where' },
+        h('span', { html: iconSvg('calendar', { size: 15 }) }), ` ${when.replace(/^(\w{3} \d+ \w{3}),/, `$1 ${new Date(EVENT_START_MS).getUTCFullYear()},`)}`,
+        h('span', { class: 'dot', 'aria-hidden': 'true' }, '·'),
+        h('span', { html: iconSvg('pin', { size: 15 }) }), ` ${f.venue.split(',')[0]}`));
+    return { el, d, hrs, m, units, done, day };
+  }
+
+  _tickCountdown(now = Date.now()) {
+    const c = this.cd;
+    const p = countdownParts(EVENT_START_MS, now);
+    c.units.hidden = p.done;
+    c.done.hidden = !p.done;
+    c.d.textContent = String(p.days);
+    c.hrs.textContent = String(p.hours).padStart(2, '0');
+    c.m.textContent = String(p.minutes).padStart(2, '0');
+    c.units.setAttribute('aria-label', `${p.days} days, ${p.hours} hours and ${p.minutes} minutes until ${c.day}`);
+    if (this._cdTimer && (p.done || !this.el.isConnected || this.el.closest('[aria-hidden="true"]'))) {
+      clearInterval(this._cdTimer);
+      this._cdTimer = null;
+    }
+  }
+
+  _startCountdown() {
+    this._tickCountdown();
+    // Not while the panel is still being built (the facade calls showTab just before it opens the sheet).
+    if (this._cdTimer || this.cd.units.hidden || !this.el.isConnected) return;
+    this._cdTimer = setInterval(() => this._tickCountdown(), COUNTDOWN_TICK_MS);
   }
 
   /**
@@ -108,6 +159,7 @@ export class InfoPanel {
     this.tab = name;
     this.tabs.setValue(name);
     for (const [k, el] of Object.entries(this.panes)) el.hidden = k !== name;
+    if (name === 'event') this._startCountdown();
     const scroller = this.el.closest('.sheet__body');
     if (scroller) scroller.scrollTop = 0;
     if (name === 'blinds') requestAnimationFrame(() => this.panes.blinds.querySelector('.is-current')?.scrollIntoView({ block: 'center' }));
@@ -121,7 +173,7 @@ export class InfoPanel {
 
   _renderEvent() {
     const { preset: p, seatCount, entries, format, pace, prizePool, paidPlaces } = this.data;
-    const blocks = [];
+    const blocks = [this.cd.el];
     if (p) {
       const est = p.estimated || {};
       const sng = p.mode === 'sng';

@@ -45,7 +45,7 @@ export function icon(name, opts) {
   return span;
 }
 
-/** The brand chip (gold rim, felt centre, spade). Used on the home screen. */
+/** The brand chip (gold rim, felt centre, spade). The same art as icons/icon.svg; the home screen used it until 0017. */
 export function brandChipSvg(size = 72) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
   <defs>
@@ -57,4 +57,140 @@ export function brandChipSvg(size = 72) {
   <circle cx="50" cy="50" r="33" fill="url(#bc-felt)" stroke="#f1d48a" stroke-width="2"/>
   <path d="M50 30c5.6 6.8 13 11.6 13 18.6a6.7 6.7 0 0 1-11.4 4.7L53 63h-6l1.4-9.7A6.7 6.7 0 0 1 37 48.6C37 41.6 44.4 36.8 50 30z" fill="#f4d88f"/>
 </svg>`;
+}
+
+// ------------------------------------------------------------------ home screen hero art (change 0017)
+// A fanned A♠ K♥ behind two chip stacks, drawn as an SVG string in the in-game style: the card face, index layout,
+// suit curves and colours of js/render/cards.js, and the oblique discs (side band with edge spots, dashed rim,
+// inlay, highlight, outline) and denomination colours of js/render/chips.js. The canvas renderer is NOT imported
+// (the lobby stays a plain DOM module), so the few numbers below are copied from those two files.
+
+const n2 = (v) => String(Math.round(v * 100) / 100);
+
+/**
+ * SVG path data for a suit pip of height s centred at (x, y): the same curves as js/render/cards.js suitPath().
+ * suit: 's' | 'h' | 'd' | 'c'.
+ */
+export function suitPathD(suit, x, y, s) {
+  const P = (dx, dy) => `${n2(x + dx * s)} ${n2(y + dy * s)}`;
+  if (suit === 'h') {
+    return `M${P(0, 0.46)}C${P(-0.2, 0.28)} ${P(-0.56, 0.02)} ${P(-0.5, -0.22)}C${P(-0.44, -0.5)} ${P(-0.08, -0.52)} ${P(0, -0.24)}`
+      + `C${P(0.08, -0.52)} ${P(0.44, -0.5)} ${P(0.5, -0.22)}C${P(0.56, 0.02)} ${P(0.2, 0.28)} ${P(0, 0.46)}Z`;
+  }
+  if (suit === 'd') {
+    return `M${P(0, -0.5)}Q${P(0.14, -0.16)} ${P(0.4, 0)}Q${P(0.14, 0.16)} ${P(0, 0.5)}Q${P(-0.14, 0.16)} ${P(-0.4, 0)}Q${P(-0.14, -0.16)} ${P(0, -0.5)}Z`;
+  }
+  if (suit === 's') {
+    return `M${P(0, -0.5)}C${P(0.2, -0.28)} ${P(0.56, -0.06)} ${P(0.5, 0.16)}C${P(0.44, 0.4)} ${P(0.12, 0.42)} ${P(0.03, 0.2)}`
+      + `Q${P(0.08, 0.42)} ${P(0.2, 0.5)}L${P(-0.2, 0.5)}Q${P(-0.08, 0.42)} ${P(-0.03, 0.2)}`
+      + `C${P(-0.12, 0.42)} ${P(-0.44, 0.4)} ${P(-0.5, 0.16)}C${P(-0.56, -0.06)} ${P(-0.2, -0.28)} ${P(0, -0.5)}Z`;
+  }
+  // clubs: three lobes and a stem
+  const r = 0.215 * s;
+  const lobe = (cx, cy) => `M${n2(cx + r)} ${n2(cy)}A${n2(r)} ${n2(r)} 0 1 0 ${n2(cx - r)} ${n2(cy)}A${n2(r)} ${n2(r)} 0 1 0 ${n2(cx + r)} ${n2(cy)}Z`;
+  return lobe(x, y - 0.26 * s) + lobe(x - 0.24 * s, y + 0.07 * s) + lobe(x + 0.24 * s, y + 0.07 * s)
+    + `M${P(-0.1, -0.05)}L${P(0.1, -0.05)}L${P(0.1, 0.1)}L${P(-0.1, 0.1)}Z`
+    + `M${P(-0.03, 0.05)}Q${P(0.02, 0.38)} ${P(0.2, 0.5)}L${P(-0.2, 0.5)}Q${P(-0.02, 0.38)} ${P(0.03, 0.05)}Z`;
+}
+
+const SUIT_INK = { s: '#16161a', c: '#16161a', h: '#d0202e', d: '#d0202e' }; // cards.js COLORS_2
+const RANK_TEXT = { T: '10' };
+
+/**
+ * One card face, w wide (height 1.4 w), top-left at the origin: cards.js paintFace() as SVG. The in-game J/Q/K
+ * frame accent is left out: at hero size its corner runs into the index suit.
+ */
+function cardFaceSvg(rank, suit, w) {
+  const h = w * 1.4;
+  const col = SUIT_INK[suit] || '#111';
+  const txt = RANK_TEXT[rank] || rank;
+  return `<rect width="${n2(w)}" height="${n2(h)}" rx="${n2(w * 0.1)}" fill="#fdfcf7" stroke="rgba(0,0,0,.28)" stroke-width="${n2(Math.max(0.6, w * 0.02))}"/>`
+    + `<rect width="${n2(w)}" height="${n2(h)}" rx="${n2(w * 0.1)}" fill="url(#ha-paper)"/>`
+    + `<text x="${n2(w * 0.27)}" y="${n2(w * 0.5)}" text-anchor="middle" fill="${col}" font-size="${n2(txt.length > 1 ? w * 0.42 : w * 0.5)}" font-weight="800" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif">${txt}</text>`
+    + `<path d="${suitPathD(suit, w * 0.27, w * 0.73, w * 0.28)}" fill="${col}"/>`
+    // the big pip: in-game it is (0.62 w, 0.66 h) at 0.56 w, which touches the index suit; that is invisible at
+    // table size but shows at hero size, so here it sits a little lower and smaller
+    + `<path d="${suitPathD(suit, w * 0.64, h * 0.7, w * 0.5)}" fill="${col}"/>`;
+}
+
+/** A darker shade of a #rrggbb colour (chips.js shade() with a negative amount). */
+function darker(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = 1 - amt;
+  return `rgb(${(((n >> 16) & 255) * f) | 0},${(((n >> 8) & 255) * f) | 0},${((n & 255) * f) | 0})`;
+}
+
+/** Chip colours from js/render/chips.js DENOMS. */
+const CHIP = {
+  green: { base: '#17a356', edge: '#ffffff', inlay: '#55c98a' }, // 25,000
+  black: { base: '#202026', edge: '#f2f2f2', inlay: '#3c3c46' }, // 100
+};
+
+/** A point on an ellipse at angle t (canvas convention: y down, angles grow clockwise on screen). */
+const onEllipse = (x, y, a, b, t) => `${n2(x + a * Math.cos(t))} ${n2(y + b * Math.sin(t))}`;
+
+/** A column of n oblique discs of radius rc; the bottom disc's top face is centred at (x, y). chips.js paintDisc(). */
+function chipStackSvg(d, n, x, y, rc, variant = 0) {
+  const ry = rc * 0.55;
+  const th = rc * 0.34;
+  const side = darker(d.base, 0.32);
+  // contact shadow, as in ChipArt.pile()
+  let out = `<ellipse cx="${n2(x + rc * 0.12)}" cy="${n2(y + th + ry * 0.35)}" rx="${n2(rc * 1.02)}" ry="${n2(ry * 0.9)}" fill="rgba(0,0,0,.3)"/>`;
+  for (let i = 0; i < n; i++) {
+    const cy = y - i * th;
+    // side band
+    out += `<ellipse cx="${n2(x)}" cy="${n2(cy + th)}" rx="${n2(rc)}" ry="${n2(ry)}" fill="${side}"/>`
+      + `<rect x="${n2(x - rc)}" y="${n2(cy)}" width="${n2(rc * 2)}" height="${n2(th)}" fill="${side}"/>`;
+    // edge spots on the side band
+    const phase = ((variant + i * 7) % 3) * (Math.PI / 12);
+    for (let k = 0; k < 8; k++) {
+      const a = phase + (k * Math.PI) / 4;
+      const s = Math.sin(a);
+      if (s <= 0.12) continue;
+      const w = Math.max(0.6, rc * 0.28 * s);
+      out += `<rect x="${n2(x + rc * Math.cos(a) - w / 2)}" y="${n2(cy + ry * s)}" width="${n2(w)}" height="${n2(th * 0.95)}" fill="${d.edge}"/>`;
+    }
+    // thin dark seam at the bottom of the disc
+    out += `<path d="M${onEllipse(x, cy + th, rc, ry, 0.05)}A${n2(rc)} ${n2(ry)} 0 0 1 ${onEllipse(x, cy + th, rc, ry, Math.PI - 0.05)}" fill="none" stroke="rgba(0,0,0,.35)" stroke-width="${n2(th * 0.18)}"/>`;
+  }
+  // the top disc's face (each lower face is hidden by the disc above it)
+  const ty = y - (n - 1) * th;
+  const per = Math.PI * 2 * Math.sqrt((rc * rc + ry * ry) / 2) * 0.86;
+  out += `<ellipse cx="${n2(x)}" cy="${n2(ty)}" rx="${n2(rc)}" ry="${n2(ry)}" fill="${d.base}"/>`
+    + `<ellipse cx="${n2(x)}" cy="${n2(ty)}" rx="${n2(rc * 0.84)}" ry="${n2(ry * 0.84)}" fill="none" stroke="${d.edge}" stroke-width="${n2(rc * 0.2)}" stroke-dasharray="${n2(per / 16)} ${n2(per / 16)}"/>`
+    + `<ellipse cx="${n2(x)}" cy="${n2(ty)}" rx="${n2(rc * 0.55)}" ry="${n2(ry * 0.55)}" fill="${d.inlay}" stroke="rgba(0,0,0,.25)" stroke-width="${n2(rc * 0.05)}"/>`
+    + `<path d="M${onEllipse(x, ty, rc * 0.96, ry * 0.94, Math.PI * 1.05)}A${n2(rc * 0.96)} ${n2(ry * 0.94)} 0 0 1 ${onEllipse(x, ty, rc * 0.96, ry * 0.94, Math.PI * 1.7)}" fill="none" stroke="rgba(255,255,255,.28)" stroke-width="${n2(rc * 0.06)}"/>`
+    + `<ellipse cx="${n2(x)}" cy="${n2(ty)}" rx="${n2(rc)}" ry="${n2(ry)}" fill="none" stroke="rgba(0,0,0,.55)" stroke-width="${n2(rc * 0.07)}"/>`;
+  return out;
+}
+
+/**
+ * The home screen's hero art: A♠ and K♥ fanned behind a green and a black chip stack, on a soft gold glow.
+ * viewBox 0 0 280 200. Hooks for the entrance animation (css/styles.css, "home"): each card's inner
+ * <g class="ha-card"> carries --ha-from (the counter-rotation that stands it upright), so the pair fans out;
+ * each <g class="ha-chips"> settles from above. Without CSS (or with reduced motion) the art is simply static.
+ */
+export function heroArtSvg() {
+  const W = 86;
+  const H = W * 1.4;
+  const base = 168; // the cards' bottom edge before they are fanned
+  const px = 140, py = 214; // the fan's pivot, below the cards
+  const card = (rank, suit, cx, angle) => `<g transform="rotate(${angle} ${px} ${py})">`
+    + `<g class="ha-card" style="--ha-from:${-angle}deg">`
+    + `<rect x="${n2(cx - W / 2 + 2)}" y="${n2(base - H + 5)}" width="${n2(W)}" height="${n2(H)}" rx="${n2(W * 0.1)}" fill="rgba(0,0,0,.4)" filter="url(#ha-soft)"/>`
+    + `<g transform="translate(${n2(cx - W / 2)} ${n2(base - H)})">${cardFaceSvg(rank, suit, W)}</g></g></g>`;
+  return `<svg class="hero-art" viewBox="0 0 280 200" role="img" aria-label="An ace and a king with two stacks of chips" focusable="false">`
+    + '<defs>'
+    + '<radialGradient id="ha-glow"><stop offset="0" stop-color="#f4d88f" stop-opacity=".2"/><stop offset=".55" stop-color="#d9b45b" stop-opacity=".06"/><stop offset="1" stop-color="#d9b45b" stop-opacity="0"/></radialGradient>'
+    + '<radialGradient id="ha-floor"><stop offset="0" stop-color="#000" stop-opacity=".5"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>'
+    + '<linearGradient id="ha-paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".06"/></linearGradient>'
+    + '<filter id="ha-soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3.2"/></filter>'
+    + '</defs>'
+    + '<ellipse cx="140" cy="96" rx="138" ry="96" fill="url(#ha-glow)"/>'
+    + '<ellipse cx="140" cy="186" rx="124" ry="13" fill="url(#ha-floor)"/>'
+    + card('A', 's', 120, -12)
+    + card('K', 'h', 160, 10)
+    + `<g class="ha-chips ha-chips--l">${chipStackSvg(CHIP.green, 3, 64, 176, 23, 0)}</g>`
+    + `<g class="ha-chips ha-chips--r">${chipStackSvg(CHIP.black, 5, 218, 179, 23, 1)}</g>`
+    + '</svg>';
 }
