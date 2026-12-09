@@ -125,6 +125,7 @@ export class Coach {
     this._hint = null;
     this._keepOut = () => [];   // () => viewport rects the stack / sheet must not cover (set by createUI)
     this._fitRaf = 0;
+    this._compact = false;      // wide screen, but the bubble cannot sit clear of the seats: pill + sheet (0018)
 
     // F-07: the phone bottom sheet (mounted by createUI next to the action bar) and its tap-outside scrim
     this.sheetActionEl = h('b', { class: 'coach-sheet__action' });
@@ -152,8 +153,27 @@ export class Coach {
     this.refit();
   }
 
+  /** The bubble layout: a wide screen where the bubble fits clear of the seats (else `_compact`, see _fit). */
   _wide() {
+    return !this._compact && this._wideMQ();
+  }
+
+  _wideMQ() {
     return typeof matchMedia === 'function' && matchMedia(WIDE_COACH_MQ).matches;
+  }
+
+  /**
+   * Change 0018: on a wide screen whose bottom-left corner holds seats (an iPad in landscape, 1024 x 768 or
+   * 1194 x 834; a small laptop window), the always-open bubble covered the hero's left-hand neighbours' name plates
+   * and the narrowing of F-07 could not clear them. There the coach becomes the phone's pill + bottom sheet
+   * (`is-compact`, css/styles.css), fitted the same way (fitAidStack, sheetMaxHeight).
+   */
+  _setCompact(on) {
+    on = !!on;
+    if (!!this._compact === on) return;
+    this._compact = on;
+    for (const el of [this.el, this.aidsEl, this.sheetEl, this.scrimEl]) el.classList.toggle('is-compact', on);
+    if (this.open) this.toggle(false);
   }
 
   _keepOuts() {
@@ -212,7 +232,17 @@ export class Coach {
     this._fitHidden = [];
     this.el.style.maxWidth = '';
     this.reasonEl.style.maxHeight = '';
-    if (this._wide()) { this._fitWide(); return; }
+    if (this._wideMQ()) {
+      // wide: the always-open bubble when it can sit clear of the seats, else the pill + sheet (change 0018).
+      // An open sheet stays a sheet until it is closed (a refit must not snatch it from under the reader).
+      if (!(this._compact && this.open)) {
+        this._setCompact(false);
+        if (this._fitWide()) return;
+        this.el.style.maxWidth = '';
+        this.reasonEl.style.maxHeight = '';
+        this._setCompact(true);
+      }
+    } else this._setCompact(false);
     const stack = this.el.parentElement;
     if (!stack || !stack.getBoundingClientRect) return;
     const rows = [];
@@ -233,22 +263,35 @@ export class Coach {
   /**
    * Wide layouts: keep the always-open bubble clear of the seats (F-07) by narrowing it (bubbleMaxWidth) and, if
    * it then grows into a seat above, by capping its reason's height so the reason scrolls (bubbleTopLimit).
+   * Returns true when the bubble and the aids row end up clear of every seat; false means: use the compact pill.
    */
   _fitWide() {
-    if (this.el.hidden || !this.el.getBoundingClientRect) return;
+    if (!this.el.getBoundingClientRect) return true;
     const keep = this._keepOuts().filter((K) => K.kind !== 'hud');
-    if (!keep.length) return;
-    const box = () => { const b = this.el.getBoundingClientRect(); return { x0: b.left, y0: b.top, x1: b.right, y1: b.bottom }; };
-    let B = box();
-    if (!keep.some((K) => hits(B, K, 4))) return;
+    if (!keep.length) return true;
+    const rectOf = (el) => { const b = el.getBoundingClientRect(); return { x0: b.left, y0: b.top, x1: b.right, y1: b.bottom }; };
+    // the bubble and the aids row must both sit clear of every seat (change 0018: the row is checked too)
+    const clear = () => [this.el, this.aidsEl].filter((el) => !el.hidden).every((el) => {
+      const R = rectOf(el);
+      return R.x1 - R.x0 < 1 || !keep.some((K) => hits(R, K, 4));
+    });
+    if (clear()) return true;
+    if (this.el.hidden) return false;
+    let B = rectOf(this.el);
     const mw = bubbleMaxWidth(B, keep);
-    if (mw && mw < B.x1 - B.x0) { this.el.style.maxWidth = `${mw}px`; B = box(); }
-    if (!keep.some((K) => hits(B, K, 4))) return;
+    if (mw && mw < B.x1 - B.x0) {
+      this.el.style.maxWidth = `${mw}px`;
+      B = rectOf(this.el);
+      // too narrow to say what to do ("Coach B…"): the pill shows the whole action instead (change 0018)
+      if (this.actionEl.scrollWidth > this.actionEl.clientWidth + 1) return false;
+    }
+    if (clear()) return true;
     const top = bubbleTopLimit(B, keep);
     if (top != null && top > B.y0 && !this.reasonEl.hidden) {
       const rh = this.reasonEl.getBoundingClientRect().height;
       this.reasonEl.style.maxHeight = `${Math.max(36, Math.floor(rh - (top - B.y0)))}px`;
     }
+    return clear();
   }
 
   /** { showPotOdds, showM, showHints } (from settings). */

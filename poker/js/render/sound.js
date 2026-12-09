@@ -4,8 +4,13 @@
 // - knock(): two low thumps (check)
 // - shuffle(): a riffle of short card ticks
 // - flip(): short snap; win(): two-note chime; allin(): low whoosh + chip cascade
-// The AudioContext is created/resumed on the first user gesture (pointerdown / keydown / touchstart),
-// as browsers require. When disabled, every method is a no-op.
+// The AudioContext is created/resumed on the first user gesture, as browsers require. When disabled, every method is
+// a no-op. iOS / iPadOS Safari (change 0018) only lets a gesture that ENDS (touchend / pointerup / click) or a key
+// start audio, never touchstart / pointerdown (they may begin a scroll): the context is resumed on every one of them
+// until it runs, a silent one-sample buffer is started inside the gesture (older iOS needed a played source), and an
+// 'interrupted' context (a call, Siri, the app going to the background) is resumed on the next gesture.
+
+const GESTURES = ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'click', 'keydown'];
 
 export class SoundFX {
   constructor() {
@@ -15,7 +20,7 @@ export class SoundFX {
     this._unlocked = false;
     this._onGesture = () => this._unlock();
     if (typeof window !== 'undefined') {
-      for (const ev of ['pointerdown', 'keydown', 'touchstart']) window.addEventListener(ev, this._onGesture, { passive: true });
+      for (const ev of GESTURES) window.addEventListener(ev, this._onGesture, { passive: true });
     }
     this._last = 0;
   }
@@ -27,7 +32,7 @@ export class SoundFX {
 
   destroy() {
     if (typeof window !== 'undefined') {
-      for (const ev of ['pointerdown', 'keydown', 'touchstart']) window.removeEventListener(ev, this._onGesture);
+      for (const ev of GESTURES) window.removeEventListener(ev, this._onGesture);
     }
     if (this.ctx && this.ctx.close) this.ctx.close().catch(() => {});
     this.ctx = null;
@@ -53,11 +58,25 @@ export class SoundFX {
         this.master.gain.value = 0.55;
         this.master.connect(this.ctx.destination);
       }
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
+        this.ctx.resume().catch(() => {});
+        this._kick();
+      }
       return this.ctx;
     } catch {
       return null;
     }
+  }
+
+  /** Start a silent one-sample buffer: inside a gesture this unlocks audio on older iOS. */
+  _kick() {
+    try {
+      const c = this.ctx;
+      const src = c.createBufferSource();
+      src.buffer = c.createBuffer(1, 1, c.sampleRate);
+      src.connect(c.destination);
+      src.start(0);
+    } catch { /* not allowed yet: the next gesture tries again */ }
   }
 
   _ok() {

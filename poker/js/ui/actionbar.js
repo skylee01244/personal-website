@@ -14,6 +14,8 @@ import { chips, bb as bbLabel, parseAmount, pct } from './format.js';
 
 /** Clicks within this many ms of a prompt appearing are ignored (protects against double-taps). */
 const GUARD_MS = 250;
+/** Width of the slider thumb in css/styles.css (.betsheet__range::-webkit-slider-thumb). */
+const RANGE_THUMB_PX = 30;
 
 export class ActionBar extends Emitter {
   /**
@@ -330,12 +332,53 @@ export class ActionBar extends Emitter {
       const v = parseAmount(this.sInput.value);
       if (Number.isFinite(v)) this._setAmount(B.clampTo(v, L), 'input');
     });
+    this._enableTrackTouch();
     this.sInput.addEventListener('change', () => { if (this._legal) this.sInput.value = chips(this._amount); });
-    this.sInput.addEventListener('focus', () => this.sInput.select());
+    // Select the whole amount so typing replaces it. iOS places the caret after the focusing tap and drops a
+    // select() made during focus, so select again once the tap is over (change 0018).
+    this.sInput.addEventListener('focus', () => {
+      this.sInput.select();
+      setTimeout(() => {
+        if (document.activeElement !== this.sInput) return;
+        try { this.sInput.setSelectionRange(0, this.sInput.value.length); } catch { /* not selectable */ }
+      }, 0);
+    });
     this.sInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); this._confirmSize(true); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.sInput.blur(); this.closeSizing(); }
     });
+  }
+
+  /**
+   * Change 0018 (iPhone / iPad): Safari's range input only moves when its thumb is grabbed; a tap on the track does
+   * nothing, so the slider felt dead unless the 30 px thumb was hit exactly. For touch and pen, the whole track is
+   * live: a touch away from the thumb jumps the amount under the finger and drags from there. A touch that starts
+   * on the thumb is left to the native control, so the two never fight over one drag. Mouse input is untouched.
+   */
+  _enableTrackTouch() {
+    const r = this.sRange;
+    let id = null;
+    const setFrom = (x) => {
+      const f = B.sliderFractionAt(x, r.getBoundingClientRect(), RANGE_THUMB_PX);
+      if (f == null) return;
+      const v = String(Math.round(f * 1000));
+      if (r.value === v) return;
+      r.value = v;
+      r.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    r.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' || r.disabled || this.state !== 'size') return;
+      const thumbX = B.sliderThumbX(Number(r.value) / 1000, r.getBoundingClientRect(), RANGE_THUMB_PX);
+      if (Math.abs(e.clientX - thumbX) <= RANGE_THUMB_PX / 2 + 4) return; // on the thumb: the native drag
+      id = e.pointerId;
+      try { r.setPointerCapture(id); } catch { /* synthetic or unsupported */ }
+      setFrom(e.clientX);
+    });
+    r.addEventListener('pointermove', (e) => { if (e.pointerId === id) setFrom(e.clientX); });
+    const end = (e) => { if (e.pointerId === id) id = null; };
+    r.addEventListener('pointerup', end);
+    r.addEventListener('pointercancel', end);
+    r.addEventListener('lostpointercapture', end);
   }
 
   _setState(s) {

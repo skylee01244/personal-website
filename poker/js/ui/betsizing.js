@@ -157,6 +157,22 @@ export function sliderFromAmount(a, min, max) {
   return Math.pow(q, 1 / k);
 }
 
+/**
+ * Touch on the slider's track (change 0018, iOS / iPadOS): the slider position 0..1 under a finger at `clientX` on a
+ * range input whose box is `rect` and whose thumb is `thumbPx` wide. The thumb's centre travels from
+ * left + thumb/2 to right - thumb/2, as in WebKit and Blink. null when the box is too small to tell.
+ */
+export function sliderFractionAt(clientX, rect, thumbPx = 30) {
+  if (!rect || !(rect.width > thumbPx) || !Number.isFinite(clientX)) return null;
+  const f = (clientX - rect.left - thumbPx / 2) / (rect.width - thumbPx);
+  return Math.min(1, Math.max(0, f));
+}
+
+/** The thumb's centre x for slider position `p` (inverse of sliderFractionAt). */
+export function sliderThumbX(p, rect, thumbPx = 30) {
+  return rect.left + thumbPx / 2 + Math.min(1, Math.max(0, p)) * (rect.width - thumbPx);
+}
+
 /** Chips the hero must add to call (uncapped by stack). */
 export function toCallOf(legal) {
   return Math.max(0, (legal.currentBet || 0) - (legal.myBet || 0));

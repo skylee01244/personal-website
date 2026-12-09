@@ -335,7 +335,9 @@ export class Overlays {
       setChildren(this.busyEl, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', { class: 'busy__text' }, text));
       this.busyEl.hidden = false;
       this.busyEl.setAttribute('aria-busy', 'true');
-      requestAnimationFrame(() => this.busyEl.classList.add('is-on'));
+      // fade in on the next frame, unless busy(null) came first (a cached import resolves within the frame; seen in
+      // WebKit, change 0018): the spinner must not be left "on" behind the hidden attribute
+      requestAnimationFrame(() => { if (!this.busyEl.hidden) this.busyEl.classList.add('is-on'); });
     } else {
       this.busyEl.classList.remove('is-on');
       this.busyEl.removeAttribute('aria-busy');

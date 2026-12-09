@@ -143,10 +143,13 @@ export async function copyText(text) {
     }
   } catch { /* fall through */ }
   try {
-    const ta = h('textarea', { style: { position: 'fixed', opacity: '0', top: '0', left: '0' }, readonly: true });
+    // iOS (change 0018), as clipboard.js does it: select() alone does not select a textarea there, so
+    // setSelectionRange too; read-only so no keyboard flashes up, 16 px so the page never zooms
+    const ta = h('textarea', { style: { position: 'fixed', opacity: '0', top: '0', left: '0', fontSize: '16px' }, readonly: true });
     ta.value = text;
     document.body.append(ta);
     ta.select();
+    ta.setSelectionRange(0, ta.value.length);
     const ok = document.execCommand('copy');
     ta.remove();
     return ok;

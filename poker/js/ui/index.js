@@ -226,6 +226,20 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
   }
   stage.addEventListener('dblclick', (e) => e.preventDefault());
 
+  // iOS / iPadOS (change 0018): the app is one fixed, non-scrolling page, but when the on-screen keyboard opens
+  // (the bet amount, a name, the room code) Safari scrolls the page to keep the field in view, and it does not
+  // always scroll back when the keyboard closes: the HUD, the table and every tap target would stay shifted up.
+  // Once nothing editable has focus, put the page back.
+  const isEditable = (el) => !!el && (el.isContentEditable || (el.tagName === 'INPUT' && !/^(range|checkbox|radio|button|submit)$/.test(el.type)) || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+  const unshift = () => setTimeout(() => {
+    if (isEditable(document.activeElement)) return;
+    // a reader who pinch-zoomed the lobby pans the zoomed view: leave that alone
+    if (window.visualViewport && window.visualViewport.scale > 1.01) return;
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+  }, 80);
+  root.addEventListener('focusout', unshift);
+  window.visualViewport?.addEventListener('resize', unshift);
+
   const resizeCbs = new Set();
   let lastSize = { width: 0, height: 0, dpr: 1 };
   let rafPending = false;
@@ -368,6 +382,7 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
       hud.destroy();
       lobby.destroy();
       document.removeEventListener('gesturestart', stopGesture);
+      window.visualViewport?.removeEventListener('resize', unshift);
       document.documentElement.classList.remove('is-game');
       root.replaceChildren();
     },

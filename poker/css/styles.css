@@ -61,7 +61,7 @@ html, body {
 html.is-game, html.is-game body { overflow: hidden; overscroll-behavior: none; }
 
 button, input, select, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+button { cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 button:disabled { cursor: not-allowed; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--gold-hi); outline-offset: 2px; }
@@ -132,10 +132,12 @@ button:disabled { cursor: not-allowed; }
   font: 650 15px/1.1 var(--font);
   text-decoration: none;
   white-space: nowrap;
+  -webkit-user-select: none;
   user-select: none;
   transition: transform 0.12s ease, filter 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
-.btn:hover:not(:disabled) { filter: brightness(1.08); }
+/* change 0018: hover looks only where there is a real hover (iOS keeps :hover on the last tapped element) */
+@media (hover: hover) { .btn:hover:not(:disabled) { filter: brightness(1.08); } }
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn:disabled { opacity: 0.45; }
 .btn--gold {
@@ -170,7 +172,7 @@ button:disabled { cursor: not-allowed; }
   color: var(--text-2);
   transition: background-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
 }
-.icon-btn:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+@media (hover: hover) { .icon-btn:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); } }
 .icon-btn:active { transform: scale(0.94); }
 .icon-btn--sm { width: 40px; height: 40px; }
 .icon-btn .ico { width: 22px; height: 22px; }
@@ -296,7 +298,7 @@ kbd {
   text-align: center;
   transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
-.seg__opt:hover:not(.is-on):not(:disabled) { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+@media (hover: hover) { .seg__opt:hover:not(.is-on):not(:disabled) { background: rgba(255, 255, 255, 0.05); color: var(--text); } }
 .seg__opt.is-on {
   background: linear-gradient(180deg, #2c9a5f, #1b6c41);
   color: #fff;
@@ -320,6 +322,7 @@ kbd {
   padding: 8px 0;
   border-top: 1px solid var(--line-soft);
   cursor: pointer;
+  -webkit-user-select: none;
   user-select: none;
 }
 .toggle__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -358,7 +361,8 @@ kbd {
   box-shadow: inset 0 0 0 1px var(--line-soft);
 }
 .stepper__btn { width: 46px; height: 46px; display: grid; place-items: center; border: 0; border-radius: 12px; background: transparent; color: var(--text); }
-.stepper__btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+@media (hover: hover) { .stepper__btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); } }
+.stepper__btn:active:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
 .stepper__btn:disabled { opacity: 0.3; }
 .stepper__btn .ico { width: 20px; height: 20px; }
 .stepper__input { width: 84px; height: 46px; padding: 0; border: 0; background: transparent; text-align: center; font: 750 18px/1 var(--font); font-variant-numeric: tabular-nums; }
@@ -874,7 +878,8 @@ kbd {
   font: inherit;
   transition: background-color 0.15s ease;
 }
-.hud__main:hover, .hud__main:active { background: rgba(255, 255, 255, 0.05); }
+.hud__main:active { background: rgba(255, 255, 255, 0.05); }
+@media (hover: hover) { .hud__main:hover { background: rgba(255, 255, 255, 0.05); } }
 .hud__row { display: flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; font-size: 13px; line-height: 18px; }
 .hud__cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .hud__cell:empty { display: none; }
@@ -960,7 +965,7 @@ kbd {
   transition: transform 0.1s ease, filter 0.15s ease;
   animation: act-in 0.22s var(--ease) both;
 }
-.act:hover { filter: brightness(1.08); }
+@media (hover: hover) { .act:hover { filter: brightness(1.08); } }
 .act:active { transform: scale(0.965); filter: brightness(1.12); }
 .act[hidden] { display: none; }
 .act__label { white-space: nowrap; }
@@ -1188,7 +1193,7 @@ kbd {
 .coach.is-open .coach__reason { display: block; }
 /* batch 1 made the reasons longer (one or two named drivers): the open coach scrolls past ~10 lines instead
    of climbing over the left-hand seats */
-.coach__reason { max-height: min(150px, 24vh); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; overflow-wrap: anywhere; }
+.coach__reason { max-height: min(150px, 24vh); max-height: min(150px, 24dvh); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; overflow-wrap: anywhere; }
 .coach__metrics { display: flex; flex-wrap: wrap; gap: 4px; }
 .coach__metrics[hidden] { display: none; }
 /* collapsed on a phone: one line ("Fold ▾"), so it stays below the bottom-left seat's name plate */
@@ -1215,6 +1220,7 @@ kbd {
   flex-direction: column;
   gap: 4px;
   max-height: calc(var(--bar-h, 74px) + 8vh);
+  max-height: calc(var(--bar-h, 74px) + 8dvh); /* change 0018: the visible height on iOS (vh is the toolbar-less one) */
   padding: 6px max(14px, var(--safe-r)) calc(10px + var(--safe-b)) max(14px, var(--safe-l));
   border-radius: 16px 16px 0 0;
   background: linear-gradient(180deg, #162c3e, #0a1621);
@@ -1335,7 +1341,7 @@ kbd {
 .sheet.is-open { transform: none; visibility: visible; transition: transform 0.34s var(--ease); }
 .sheet.is-dragging { transition: none; }
 .sheet__grip { flex: none; width: 42px; height: 5px; margin: 8px auto 0; border-radius: 99px; background: rgba(255, 255, 255, 0.22); }
-.sheet__head { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px max(8px, var(--safe-r)) 6px max(18px, var(--safe-l)); touch-action: none; user-select: none; }
+.sheet__head { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px max(8px, var(--safe-r)) 6px max(18px, var(--safe-l)); touch-action: none; -webkit-user-select: none; user-select: none; }
 .sheet__title { flex: 1; margin: 0; font-size: 18px; font-weight: 800; }
 .sheet__extra { display: flex; gap: 8px; }
 .sheet__extra:empty { display: none; }
@@ -1355,7 +1361,8 @@ kbd {
   font: 650 16px var(--font);
   text-align: left;
 }
-.menu-item:hover { background: rgba(255, 255, 255, 0.09); }
+@media (hover: hover) { .menu-item:hover { background: rgba(255, 255, 255, 0.09); } }
+.menu-item:active { background: rgba(255, 255, 255, 0.09); }
 .menu-item > span:nth-child(2) { flex: 1; }
 .menu-item__icon, .menu-item__chev { display: flex; }
 .menu-item__icon { color: var(--gold-hi); }
@@ -1630,8 +1637,6 @@ kbd {
   .betsheet { margin-bottom: 10px; }
 }
 
-}
-
 /* ------------------------------------------------------------------ wide HUD (labelled cells) */
 @media (min-width: 900px) and (min-height: 521px) {
   .aidstack { left: 10px; bottom: 10px; gap: 8px; max-width: min(560px, calc(50% - 60px)); }
@@ -1646,7 +1651,7 @@ kbd {
   .coach__title { display: inline; }
   .coach__action { flex: 1; font-size: 15px; }
   .coach__close { display: inline-grid; top: -10px; right: -12px; }
-  .coach__reason { display: block; margin: 4px 0 0; font-size: 13px; line-height: 1.4; max-height: min(260px, 40vh); }
+  .coach__reason { display: block; margin: 4px 0 0; font-size: 13px; line-height: 1.4; max-height: min(260px, 40vh); max-height: min(260px, 40dvh); }
   .coach__metrics, .coach:not(.is-open) .coach__metrics { display: flex; gap: 6px; margin-top: 6px; }
   .coach__metrics[hidden], .coach:not(.is-open) .coach__metrics[hidden] { display: none; }
   .metric { padding: 3px 9px; font-size: 11.5px; line-height: 1.2; }
@@ -1802,7 +1807,7 @@ kbd {
 .netbar {
   display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 3px 4px 3px 10px;
   border-radius: 999px; background: rgba(5, 13, 9, 0.78); box-shadow: inset 0 0 0 1px var(--line);
-  font-size: 12px; font-weight: 700; color: var(--text-2); white-space: nowrap; backdrop-filter: blur(4px);
+  font-size: 12px; font-weight: 700; color: var(--text-2); white-space: nowrap; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
 }
 .netbar__dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(63, 191, 122, 0.18); }
 .netbar[data-state="warn"] .netbar__dot { background: var(--amber); box-shadow: 0 0 0 3px rgba(240, 169, 59, 0.2); }
@@ -1816,7 +1821,8 @@ kbd {
 }
 .netbar__retry { background: var(--gold); color: #1d1405; }
 .netbar__chat { padding: 0 8px; font-size: 15px; }
-.netbar__retry:hover, .netbar__chat:hover { filter: brightness(1.15); }
+@media (hover: hover) { .netbar__retry:hover, .netbar__chat:hover { filter: brightness(1.15); } }
+.netbar__retry:active, .netbar__chat:active { filter: brightness(1.15); }
 .netchat {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: min(280px, calc(100vw - 24px)); padding: 8px;
   border-radius: 16px; background: rgba(12, 28, 20, 0.97); box-shadow: var(--shadow-2), inset 0 0 0 1px var(--line);
@@ -1825,7 +1831,8 @@ kbd {
   min-height: 40px; padding: 6px 10px; border: 0; border-radius: 12px; background: rgba(255, 255, 255, 0.07);
   color: var(--text); font: 600 14px/1.2 var(--font); cursor: pointer;
 }
-.netchat__opt:hover, .netchat__opt:focus-visible { background: rgba(217, 180, 91, 0.22); }
+.netchat__opt:focus-visible, .netchat__opt:active { background: rgba(217, 180, 91, 0.22); }
+@media (hover: hover) { .netchat__opt:hover { background: rgba(217, 180, 91, 0.22); } }
 @media (pointer: coarse) {
   .netbar__retry, .netbar__chat { min-width: 40px; height: 34px; }
   .netchat__opt { min-height: 44px; }
@@ -1850,4 +1857,101 @@ kbd {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* =====================================================================================
+   iPhone & iPad (Safari / WebKit, iOS / iPadOS 15.4+), change 0018.
+   One block, apart from the lobby rules (the start-screen redesign, change 0017, owns those).
+   Safe areas: env(safe-area-inset-*) is read only through --safe-t/-r/-b/-l (:root), so the
+   e2e (tests/e2e/fix7-ios.mjs) can set them to a real device's insets.
+   ===================================================================================== */
+
+/* While playing nothing pans, bounces, pulls to refresh or double-tap zooms: not the table (.screen--game), and
+   not the panels, dialogs, toasts and backdrops above it either (they live outside the game screen). Scrollers
+   keep their own vertical panning (.sheet__body, .sidepanel__body, the coach's reason, a tall dialog). */
+html.is-game body { touch-action: none; }
+.modal__card { touch-action: pan-y; }
+/* the lobby scrolls (and may be pinch-zoomed) but a quick second tap is never a zoom */
+.screen__scroll { touch-action: manipulation; }
+
+/* the read-only invite link is 14 px for looks; on touch screens 16 px, so tapping it never zooms the page */
+@media (pointer: coarse) {
+  .input--link { font-size: 16px; }
+}
+
+/* Phone landscape: the table stops above the home indicator (the column already pads for it), so the hero's cards,
+   plate and the coach stack never sit under it. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .stage { margin-bottom: var(--safe-b); }
+}
+/* the hand-history column reaches the bottom edge: its last hand scrolls clear of the home indicator */
+.sidepanel__body { padding-bottom: calc(12px + var(--safe-b)); }
+
+/* The collapsed coach pill is 25 px tall: on touch screens its tap area reaches 9 px above and below it (44 px),
+   without moving or growing what is drawn. */
+/* The coach's advice is never cut to "Raise to 1,…": a long action wraps onto a second line of the pill (the corner
+   fit, fitAidStack, measures the real height and drops an aids pill if the corner is short). */
+.coach__action { white-space: normal; overflow-wrap: anywhere; }
+
+@media (pointer: coarse) {
+  .coach:not(.is-open) { z-index: 1; } /* its tap area overlaps the aids pill below it (which does nothing on tap) */
+  .coach:not(.is-open)::before { content: ''; position: absolute; inset: -9px -4px; }
+  /* multiplayer bar: the chat / retry buttons are 34 px tall inside a slim pill; 46 px tap areas */
+  .netbar__retry, .netbar__chat { position: relative; }
+  .netbar__retry::after, .netbar__chat::after { content: ''; position: absolute; inset: -6px -3px; }
+}
+
+/* Multiplayer bar on phones (tests/e2e/fix7-netbar.mjs): at full size ("UH7Z8 3/3 online" + chat, 185 px) it covered
+   the dealer's head on an iPhone SE / 13 upright (57 % / 24 % of it) and the top seats' name plates and heads in
+   landscape (up to 100 % of a plate). While all is well it is just the green dot and the chat button (~70 px, the
+   room code stays in the waiting room and on the host's screen); a warning or a lost connection shows its text again.
+   In landscape it moves to the top-left corner, which the layout leaves free there. */
+@media (max-width: 599px), (orientation: landscape) and (max-height: 520px) {
+  .netbar[data-state="ok"] .netbar__code, .netbar[data-state="ok"] .netbar__text { display: none; }
+  .netbar[data-state="ok"] { gap: 6px; padding-left: 9px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .netwrap { left: 6px; right: auto; align-items: flex-start; }
+}
+
+/* Tablet portrait (iPad Mini / Air / Pro 11 upright, a two-thirds Split View): the phone HUD on a 700-834 px wide
+   screen read as tiny 13 px print in a wide empty band (the table itself scales with the screen). Same two rows,
+   iPad-sized type and buttons; the coach sheet is a centred card instead of a full-width strip. */
+@media (min-width: 600px) and (max-width: 899px) and (min-height: 900px) {
+  .hud { padding-left: max(14px, var(--safe-l)); padding-right: max(10px, var(--safe-r)); }
+  .hud__main { gap: 4px; }
+  .hud__row { gap: 12px; font-size: 16.5px; line-height: 22px; }
+  .hud__ante, .hud__next, .hud__avg, .hud__paid { font-size: 14.5px; }
+  .hud__lvl .hud__v { padding: 1px 8px; }
+  .hud__lvltag { font-size: 11px; }
+  .hud__tool { width: 48px; height: 48px; }
+  .hud__tool .ico { width: 24px; height: 24px; }
+  .aid { font-size: 13px; padding: 4px 11px; }
+  .aid__v { font-size: 14.5px; }
+  .act { min-height: 62px; font-size: 19px; }
+  .act__amt { font-size: 17px; }
+  .pre { min-height: 60px; font-size: 16px; }
+  .coach__action { font-size: 15px; }
+  .aidstack { max-width: min(220px, calc(50% - 50px)); }
+  .coach-sheet { left: max(0px, calc(50% - 330px)); right: max(0px, calc(50% - 330px)); }
+  .coach-sheet__reason { font-size: 15px; }
+}
+
+/* A wide screen whose bottom-left corner holds seats (an iPad in landscape, a small laptop window): the bubble would
+   cover the hero's left-hand neighbours, so the coach is the phone's pill + bottom sheet there (js/ui/advice.js
+   Coach#_setCompact). The sheet sits over the action bar at the left, never over the hand-history column. */
+@media (min-width: 900px) and (min-height: 521px) {
+  .coach.is-compact { display: flex; width: auto; padding: 3px 10px 3px 7px; border-radius: 14px; cursor: pointer; }
+  .coach.is-compact .coach__head { gap: 5px; padding-right: 0; }
+  .coach.is-compact .coach__head::after { content: '▾'; font-size: 10px; color: #8fb6d4; }
+  .coach.is-compact .coach__icon .ico { width: 15px; height: 15px; }
+  .coach.is-compact .coach__title,
+  .coach.is-compact .coach__close,
+  .coach.is-compact .coach__reason,
+  .coach.is-compact .coach__metrics { display: none; }
+  .coach.is-compact .coach__action { flex: 0 1 auto; font-size: 13.5px; }
+  .aids.is-compact { flex-direction: column; align-items: flex-start; gap: 3px; }
+  .aids.is-compact .aid { padding: 3px 9px; }
+  .coach-sheet.is-compact:not([hidden]) { display: flex !important; left: 12px; right: auto; width: min(560px, calc(100% - 24px)); }
+  .coach-scrim.is-compact:not([hidden]) { display: block !important; }
 }
