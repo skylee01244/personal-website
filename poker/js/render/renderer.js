@@ -11,7 +11,10 @@
 //     nothing moves and idle animation is off, and idles at ~25 fps otherwise.
 
 import { Animator, Ease, lerp, clamp, bump, seg } from './tween.js';
-import { computeLayout, potSpots, cardSlots, occupancyScale, plateRect, rectsOverlap } from './layout.js';
+import {
+  computeLayout, potSpots, cardSlots, occupancyScale, plateRect, rectsOverlap,
+  tableCards, placeHandPills, placeBetLabels, placePotLabels, placeFloater, placeBadge,
+} from './layout.js';
 import { ChipArt, visualGroups, minDenomFor, discList, fmtAmount } from './chips.js';
 import { CardArt } from './cards.js';
 import { Stickman } from './stickman.js';
@@ -221,6 +224,8 @@ export class TableRenderer {
     if (seat == null || !this.seats[seat] || !this.seats[seat].occ) { this.turn = null; this._wake(); return; }
     const total = o.total || (o.deadline ? Math.max(1, o.deadline - Date.now()) : 0);
     this.turn = { seat, deadline: o.deadline || 0, total };
+    // the hero must act: banners (level-up, bubble, ITM ...) fade out so nothing sits over the table (F-06)
+    if (seat === this.hero) this.fx.dismissBanners();
     this._wake();
   }
 
@@ -296,7 +301,10 @@ export class TableRenderer {
     }
     this._tw(500, (k) => {
       if (this._scaleTok !== tok) return;
-      this._scaleCur = lerp(from, target, k);
+      // 0.025 steps: at most ~20 distinct layouts per tween (computeLayout caches them; change 0014)
+      const s = k >= 1 ? target : Math.round(lerp(from, target, k) * 40) / 40;
+      if (s === this._scaleCur && k < 1) return;
+      this._scaleCur = s;
       this._layout();
     }, Ease.inOutCubic);
   }
@@ -598,13 +606,20 @@ export class TableRenderer {
   /** Effects (floaters, bursts, banners, confetti) are skipped in instant mode / hidden tabs. */
   get _fxOn() { return !this.anim.skipping; }
 
+  /**
+   * Action floater ("FOLD", "RAISE TO 1,200", layer 9) for seat s: above the seat's plate, else above the head
+   * (players seen from behind), below or beside the plate; never over a head, the hero's cards or another plate
+   * (layout.placeFloater, change 0014).
+   */
   _floater(s, text, style, life = 1.5) {
     const S = this.L.seats[s];
     if (!S || !this._fxOn) return;
-    const P = S.plate;
-    // seen from behind, the head sits just above the plate: the floater goes above the head instead
-    const top = S.view === 'back' ? Math.min(P.y - P.h / 2, S.head.y - 0.62 * S.b) : P.y - P.h / 2;
-    this.fx.floater(text, this.styles[style] || this.styles.action, P.x, top, { seat: s, life, rise: this.L.u * 0.35, below: P.y + P.h / 2 });
+    const st = this.styles[style] || this.styles.action;
+    const pill = this.pills.get(text, st);
+    const rise = this.L.u * 0.35;
+    const pos = placeFloater(this.L, s, pill.w, pill.h, rise);
+    if (!pos) return;
+    this.fx.floater(text, st, pos.x, pos.y, { seat: s, life, rise, scale: pos.scale });
     this._wake();
   }
 
@@ -1763,8 +1778,7 @@ export class TableRenderer {
     for (const sv of this.seats) if (sv.occ) this._drawSeatCards(ctx, sv, false);
     for (const sv of this.seats) if (sv.occ) this._drawSeatCards(ctx, sv, true);
     // 8. hand names
-    this._handRects = [];
-    for (const sv of this.seats) if (sv.occ) this._drawHandLabel(ctx, sv);
+    this._drawHandLabels(ctx);
     // 9. badges, floaters, banners, chat
     for (const sv of this.seats) if (sv.occ) this._drawBadge(ctx, sv);
     this.fx.drawFloaters(ctx, this.pills, L);
@@ -1880,27 +1894,32 @@ export class TableRenderer {
     return t;
   }
 
-  _drawLabels(ctx) {
-    const L = this.L;
-    const taken = []; // label rects already drawn: bet labels must not cover them
-    const put = (text, st, x, y, alpha = 1) => {
-      const s = this.pills.get(text, st);
-      x = clamp(x, s.w / 2 + 2, L.W - s.w / 2 - 2);
-      this.pills.draw(ctx, text, st, x, y, 1, alpha);
-      taken.push({ x0: x - s.w / 2, x1: x + s.w / 2, y0: y - s.h / 2, y1: y + s.h / 2 });
-    };
-    // pot labels; with bets on the table a second compact line gives the total in play (QA-07: the felt said
-    // "Pot 200" while the bet sheet said "Pot 1,720"), e.g. "Pot 200" over "total 1,720"
-    // everyone's cards are drawn above the labels: labels keep off them
-    const cardRects = [];
+  /**
+   * The cards on the table now, as the layout's FINAL card rects (layout.tableCards): the obstacles every label
+   * keeps off (labels are drawn under the cards, pills over them). Final rects, not the animated ones, so labels
+   * do not jump while cards fly.
+   */
+  _tableCards() {
+    const states = [];
     for (const sv of this.seats) {
       if (!sv.occ || !sv.cardsV.some((cv) => cv.state !== 'none')) continue;
-      for (const sl of cardSlots(L, sv.seat, sv.seat !== this.hero && sv.revealP > 0.5)) {
-        cardRects.push({ x0: sl.x - sl.w * 0.55, x1: sl.x + sl.w * 0.55, y0: sl.y - sl.w * 0.75, y1: sl.y + sl.w * 0.75 });
-      }
+      states.push({ seat: sv.seat, cards: sv.seat !== this.hero && sv.revealP > 0.5 ? 'shown' : 'down' });
     }
+    return tableCards(this.L, states);
+  }
+
+  /**
+   * Layer 5: pot and bet amounts, placed by the layout's solver (change 0014): never under a card, never over a
+   * head, a plate, the board or each other (layout.placePotLabels / placeBetLabels).
+   */
+  _drawLabels(ctx) {
+    const L = this.L;
+    const tc = (this._tc = this._tableCards());
+    // pot labels; with bets on the table a second compact line gives the total in play (QA-07: the felt said
+    // "Pot 200" while the bet sheet said "Pot 1,720"), e.g. "Pot 200" over "total 1,720"
     const k = this.potV.length;
-    let potSum = 0, lowest = null;
+    let potSum = 0;
+    const pots = [];
     if (k) {
       const spots = this._potSpots(k);
       for (let i = 0; i < k; i++) {
@@ -1909,43 +1928,45 @@ export class TableRenderer {
         potSum += pv.amount;
         const text = this._potText(i, k, pv.amount);
         const s = this.pills.get(text, this.styles.pot);
-        let y = spots[i].y + L.chipRy + L.chipTh + L.font.label * 0.95;
-        const box = (yy) => ({ x0: spots[i].x - s.w / 2, x1: spots[i].x + s.w / 2, y0: yy - s.h / 2, y1: yy + s.h / 2 });
-        const hit = (yy) => cardRects.some((r) => rectsOverlap(r, box(yy)));
-        if (hit(y)) { const up = spots[i].y - L.chipR * 2.2 - s.h / 2; if (!hit(up) && !rectsOverlap(L.boardRect, box(up))) y = up; }
-        put(text, this.styles.pot, spots[i].x, y, pv.alpha);
-        if (!lowest || y > lowest.y || (y === lowest.y && i === 0)) lowest = { x: k > 1 && !L.potSide ? L.pot.x : spots[i].x, y };
+        pots.push({ text, alpha: pv.alpha, spot: spots[i], size: { w: s.w, h: s.h } });
       }
     }
     const total = this._totalInPlay();
-    if (lowest && total > potSum) {
-      const h = this.pills.get('Pot', this.styles.pot).h;
-      put('total ' + fmtAmount(total, total >= 1e5), this.styles.potTotal, lowest.x, lowest.y + h * 0.5 + L.font.small * 0.62);
+    const totText = pots.length && total > potSum ? 'total ' + fmtAmount(total, total >= 1e5) : null;
+    const totSize = totText ? this.pills.get(totText, this.styles.potTotal) : null;
+    const potRects = [];
+    // the placements depend only on the layout, the label sizes and the cards on the table: cached until one changes
+    const cardKey = this._artGen + '|' + tc.all.map((r) => Math.round(r.x0) + ',' + Math.round(r.y0)).join(';');
+    if (pots.length) {
+      const pk = cardKey + '|' + pots.map((p) => `${Math.round(p.spot.x)},${Math.round(p.spot.y)},${p.size.w}`).join(';') + '|' + (totSize ? totSize.w : 0);
+      if (this._potLabKey !== pk) { this._potLabKey = pk; this._potLabPos = placePotLabels(L, pots.map((p) => p.spot), pots.map((p) => p.size), totSize ? { w: totSize.w, h: totSize.h } : null, { cards: tc.all }); }
+      const placed = this._potLabPos;
+      placed.labels.forEach((pl, i) => { this.pills.draw(ctx, pots[i].text, this.styles.pot, pl.x, pl.y, pl.scale || 1, pots[i].alpha); potRects.push(pl.R); });
+      if (placed.total) { this.pills.draw(ctx, totText, this.styles.potTotal, placed.total.x, placed.total.y, placed.total.scale || 1); potRects.push(placed.total.R); }
     }
-    this._labelRects = taken.slice(); // the hand names (drawn later, on top) keep off the pot labels
-    // bet labels: beside the bet pile, on the side facing the table's centre line; if that would cover a pot
-    // label (landscape: "Pot 200" under a nearby "200"), another bet label or anyone's cards (which are drawn
-    // above the labels), the other side, then below / above the pile
-    for (const r of cardRects) taken.push(r);
+    this._potLabelRects = potRects; // the hand names (drawn later, on top) keep off the pot labels
+    // bet labels: beside the bet pile, on the side facing the table's centre line, else the other side, below /
+    // above the pile, then further out (F-10: "?00" used to sit half under a heads-up opponent's cards)
+    const reqs = [], texts = [];
     for (const sv of this.seats) {
       if (!sv.occ || sv.dBet <= 0 || sv.betHide) continue;
-      const S = L.seats[sv.seat];
       const text = fmtAmount(sv.dBet, true);
       const lab = this.pills.get(text, this.styles.bet);
       const sp = this._betPile(sv);
-      const dir = S.hero ? -1 : S.view === 'side' ? (S.bet.x <= L.cx ? 1 : -1) : (S.bet.x < L.cx ? -1 : 1);
-      const extOf = (d) => (sp ? (d > 0 ? sp.w - sp.ax : sp.ax) - 2 : L.chipR);
-      const y0 = S.bet.y + L.chipRy * 0.4;
-      const cands = [
-        { x: S.bet.x + dir * (extOf(dir) + lab.w / 2 - 1), y: y0 },
-        { x: S.bet.x - dir * (extOf(-dir) + lab.w / 2 - 1), y: y0 },
-        { x: S.bet.x, y: S.bet.y + L.chipRy + lab.h / 2 + 1 },
-        { x: S.bet.x, y: S.bet.y - (sp ? sp.ay : L.chipR) - lab.h / 2 - 1 },
-      ];
-      const rectAt = (c) => ({ x0: c.x - lab.w / 2, x1: c.x + lab.w / 2, y0: c.y - lab.h / 2, y1: c.y + lab.h / 2 });
-      const pick = cands.find((c) => !taken.some((r) => rectsOverlap(r, rectAt(c)))) || cands[0];
-      put(text, this.styles.bet, pick.x, pick.y);
+      reqs.push({ seat: sv.seat, w: lab.w, h: lab.h, ext: sp ? { l: sp.ax - 2, r: sp.w - sp.ax - 2, t: sp.ay } : null });
+      texts.push(text);
     }
+    const betRects = [];
+    if (reqs.length) {
+      const bk = cardKey + '|' + reqs.map((q) => `${q.seat}:${q.w}:${q.ext ? Math.round(q.ext.l + q.ext.r + q.ext.t) : 0}`).join(';') + '|' + potRects.map((r) => Math.round(r.x0) + ',' + Math.round(r.y0)).join(';');
+      if (this._betLabKey !== bk) { this._betLabKey = bk; this._betLabPos = placeBetLabels(L, reqs, { cards: tc.all, potLabels: potRects }); }
+      this._betLabPos.forEach((pl, i) => {
+        this.pills.draw(ctx, texts[i], this.styles.bet, pl.x, pl.y, pl.scale || 1);
+        betRects.push(pl.R);
+      });
+    }
+    this._betRects = betRects;
+    this._labelRects = potRects.concat(betRects); // every amount label drawn (audits / tests)
   }
 
   _drawBoard(ctx) {
@@ -2070,41 +2091,48 @@ export class TableRenderer {
   _drawBadge(ctx, sv) {
     const L = this.L, P = L.seats[sv.seat].plate;
     if (sv.allIn && !sv.shoving && !sv.busted && sv.plateAlpha > 0.5 && !this.fx.floaters.some((f) => f.seat === sv.seat && f.style === this.styles.allin)) {
-      // above the plate's right end, not over the name; beside the plate when it touches the top of the canvas
+      // above the plate's right end, not over the name; else beside / below the plate, never over a head
+      // (layout.placeBadge, change 0014)
       const b = this.pills.get('ALL IN', this.styles.badge);
-      let x = P.x + P.w / 2 - b.w / 2, y = P.y - P.h / 2 - b.h / 2 + 2;
-      if (y - b.h / 2 < 1) { x = P.x + P.w / 2 + b.w / 2 - 2; y = P.y; if (x + b.w / 2 > L.W - 1) x = P.x - P.w / 2 - b.w / 2 + 2; }
-      this.pills.draw(ctx, 'ALL IN', this.styles.badge, x, y);
+      const pos = placeBadge(L, sv.seat, b.w, b.h);
+      if (pos) this.pills.draw(ctx, 'ALL IN', this.styles.badge, pos.x, pos.y);
     }
   }
 
-  /** Layer 8: the hand name next to the cards (compact text with the deciding kicker, QA-17). */
-  _drawHandLabel(ctx, sv) {
-    if (!sv.handLabel || sv.hasCards === false) return;
-    const L = this.L, isHero = sv.seat === this.hero;
-    const sl = cardSlots(L, sv.seat, !isHero && sv.revealP > 0.5);
-    const cx = (sl[0].x + sl[1].x) / 2;
-    const ch = sl[0].w * 1.4;
-    const above = isHero || L.seats[sv.seat].view !== 'front';
-    const st = sv.handWin ? this.styles.hand : this.styles.handDim;
-    const pill = this.pills.get(sv.handLabel, st);
-    const yUp = Math.min(sl[0].y, sl[1].y) - ch / 2 - pill.h / 2 + 2, yDown = Math.max(sl[0].y, sl[1].y) + ch / 2 + pill.h / 2 - 2;
-    const x = clamp(cx, pill.w / 2 + 2, L.W - pill.w / 2 - 2);
-    const rectAt = (y) => ({ x0: x - pill.w / 2, x1: x + pill.w / 2, y0: y - pill.h / 2, y1: y + pill.h / 2 });
-    // the preferred side, unless that covers the pot label, another hand name or someone else's cards
-    const avoid = (this._labelRects || []).concat(this._handRects || []);
-    for (const o of this.seats) {
-      if (!o.occ || o.seat === sv.seat || !o.cardsV.some((c) => c.state !== 'none')) continue;
-      for (const q of cardSlots(L, o.seat, o.seat !== this.hero && o.revealP > 0.5)) avoid.push({ x0: q.x - q.w * 0.5, x1: q.x + q.w * 0.5, y0: q.y - q.w * 0.7, y1: q.y + q.w * 0.7 });
+  /**
+   * Layer 8: the hand names next to the cards (compact text with the deciding kicker, QA-17), placed together by
+   * layout.placeHandPills (change 0014, F-04): never over a head, the hero's cards, anyone's shown cards, the
+   * board, a pot label, a name plate or another pill; shrinking to 82 % before giving up a rule. The hero's pill is
+   * placed first. Cached until the pills, the cards on the table or the layout change.
+   */
+  _drawHandLabels(ctx) {
+    const reqs = [];
+    for (const sv of this.seats) {
+      if (!sv.occ || !sv.handLabel || sv.hasCards === false) continue;
+      const st = sv.handWin ? this.styles.hand : this.styles.handDim;
+      const p = this.pills.get(sv.handLabel, st);
+      const short = handPillShort(sv.handLabel);
+      const ps = short ? this.pills.get(short, st) : null;
+      reqs.push({ seat: sv.seat, w: p.w, h: p.h, text: sv.handLabel, st, alt: ps ? { w: ps.w, h: ps.h, text: short } : null });
     }
-    let y = above ? yUp : yDown;
-    if (avoid.some((r) => rectsOverlap(r, rectAt(y)))) {
-      const alt = above ? yDown : yUp;
-      if (!avoid.some((r) => rectsOverlap(r, rectAt(alt)))) y = alt;
+    this._handRects = [];
+    if (!reqs.length) return;
+    reqs.sort((a, b) => (b.seat === this.hero) - (a.seat === this.hero) || a.seat - b.seat);
+    const tc = this._tc || this._tableCards();
+    const pots = this._potLabelRects || [], bets = this._betRects || [];
+    const rk = (r) => Math.round(r.x0) + ',' + Math.round(r.y0) + ',' + Math.round(r.x1);
+    const key = [this._artGen, reqs.map((q) => q.seat + ':' + q.w + 'x' + q.h).join(','), tc.shown.map((c) => c.seat).join(','),
+      tc.down.map((c) => c.seat).join(','), tc.hero ? 1 : 0, pots.map(rk).join(';'), bets.map(rk).join(';')].join('|');
+    if (this._pillKey !== key) {
+      this._pillKey = key;
+      this._pillPos = placeHandPills(this.L, reqs, { shown: tc.shown, down: tc.down, hero: tc.hero, potLabels: pots, betLabels: bets });
     }
-    y = clamp(y, pill.h / 2 + 2, L.H - pill.h / 2 - 2);
-    this.pills.draw(ctx, sv.handLabel, st, x, y);
-    (this._handRects || (this._handRects = [])).push(rectAt(y));
+    for (const p of this._pillPos) {
+      const q = reqs.find((r) => r.seat === p.seat);
+      if (!q) continue;
+      this.pills.draw(ctx, p.alt && q.alt ? q.alt.text : q.text, q.st, p.x, p.y, p.scale);
+      this._handRects.push(p.R);
+    }
   }
 }
 
@@ -2140,6 +2168,22 @@ export function handPill(hand) {
   if ((m = /^Full House, (.+)$/.exec(d))) return m[1];
   if (d) return strip(d);
   return hand.name || null;
+}
+
+/**
+ * Abbreviated hand pill for crowded tables (change 0014: the pill shrinks before it may cover anything):
+ * "Pair of Sevens, A kicker" -> "Pair 7s, A", "Kings full of Sevens" -> "Ks full of 7s", "Ace high, K kicker" ->
+ * "A high, K", "Straight, Ace High" -> "Straight, A high". Returns null when nothing shortens.
+ */
+export function handPillShort(text) {
+  if (!text) return null;
+  const PL = { Aces: 'As', Kings: 'Ks', Queens: 'Qs', Jacks: 'Js', Tens: 'Ts', Nines: '9s', Eights: '8s', Sevens: '7s', Sixes: '6s', Fives: '5s', Fours: '4s', Threes: '3s', Twos: '2s' };
+  const SG = { Ace: 'A', King: 'K', Queen: 'Q', Jack: 'J', Ten: 'T', Nine: '9', Eight: '8', Seven: '7', Six: '6', Five: '5', Four: '4', Three: '3', Two: '2' };
+  const s = String(text)
+    .replace(/\b(Aces|Kings|Queens|Jacks|Tens|Nines|Eights|Sevens|Sixes|Fives|Fours|Threes|Twos)\b/g, (m) => PL[m])
+    .replace(/\b(Ace|King|Queen|Jack|Ten|Nine|Eight|Seven|Six|Five|Four|Three|Two)\b/g, (m) => SG[m])
+    .replace(/^Pair of /, 'Pair ').replace(/ kicker$/, '').replace(/ High$/, ' high');
+  return s !== text ? s : null;
 }
 
 function ordinal(n) {

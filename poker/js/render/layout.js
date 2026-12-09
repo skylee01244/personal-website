@@ -4,11 +4,11 @@
 //   - Origin top-left, y down (canvas convention). W x H = canvas client size.
 //   - One unit `u` is derived from the canvas size and every element is sized in units of `u`
 //     (chip radius 0.36u, board card width <= 2.2u, figure body unit b = 1.06u x perspective ...).
-//       portrait  (H > 1.05 W): u = min(W / 21.5, H / 27)
+//       portrait  (H > 1.05 W): u = min(W / 21.5, H / 30)
 //       landscape / desktop:     u = min(W / 36,   H / 18.5)      clamped to 8..42
 //   - The table is an ellipse centred at (cx, cy) with OUTER rail radii (rx, ry). The felt is the inner
 //     ellipse (rx - railW, ry - railW). Margins around it (in u) leave room for the figures and plates:
-//     top 3.85u, bottom 2.95u, sides 3.25u (portrait) / 3.7u (landscape). Portrait ovals are at most
+//     top 4.3u, bottom 3.2u, sides 3.25u (portrait) / 3.7u (landscape). Portrait ovals are at most
 //     1.95x taller than wide, landscape ovals at most 2.9x wider than tall.
 //   - Positions around the table use a perimeter fraction t in [0,1): t = 0 is bottom-centre and t grows
 //     CLOCKWISE on screen (bottom -> left -> top -> right). t is converted to the ellipse angle with an
@@ -17,6 +17,44 @@
 //
 // Seat mapping: rel = (seat - heroSeat + n) % n. rel 1..kL go up the left side, rel n-1..n-kR go up the
 // right side, leaving a gap at the top for the dealer.
+//
+// Placement of everything drawn ABOVE the figures (change 0014, owner: "some players don't have heads ... some
+// cards are hidden below other stuff ... make sure everything on top should be on top")
+// -------------------------------------------------------------------------------------------------------------
+// Cards, hand pills, amount labels, floaters and banners are drawn above the stick figures, so they are placed by
+// ONE priority-ordered constraint solve instead of a chain of pushes (the old chain let a later push undo an
+// earlier one: the hero-card keep-out pushed the right neighbour's cards back onto his head, F-01).
+//
+// Hard invariants, highest priority first:
+//   P1 HEADS: no card, plate, pill or label overlaps any head (every occupied seat at rest AND slumped, plus the
+//      dealer; the keep-out includes the hat);
+//   P2 the hero's hole cards are never covered;
+//   P3 two seats' tabled cards never overlap (checked for EVERY pair of seats, so any subset can show down);
+//   P4 cards never cover the board or the pot label;
+//   P5 hand pills never cover board cards, name plates or heads; cards never cover a name plate;
+//   P6 bet labels never sit under cards; face-down cards keep off each other and off the dealer's props;
+//   P7 everything stays inside the canvas.
+//
+// Algorithm ("place once, in priority order, lexicographic fallback"):
+//   1. Fixed geometry first: table, board, pot zone, seat anchors, the uniform occupancy scale k (the largest
+//      k <= the occupancy scale at which no occupied plate overlaps another or covers a head), heads, plates.
+//   2. Movable elements are placed ONE AT A TIME, in priority order: the hero's cards, every seat's face-down
+//      cards, every seat's tabled cards. Each is placed exactly once and is then an obstacle for everything
+//      placed after it, so no later step can move it back (by construction).
+//   3. Each element picks from a candidate grid (inward / along the rail / smaller, in the seat's own frame)
+//      sorted by cost (distance moved, shrink). It takes the cheapest candidate that violates NO constraint.
+//      If none exists, it takes the candidate whose violation vector [P1, P2, ..., P7] is lexicographically
+//      smallest, so it never breaks a higher-priority rule to satisfy a lower one (e.g. cards would rather
+//      shrink, then leave the board margin, than touch a head).
+//   4. Seats that could not be placed cleanly are retried first (placement order matters for greedy solves).
+//   5. Final invariant pass: layoutViolations(L) re-checks every invariant on the finished layout and stores the
+//      list in L.violations (empty on every layout of the test matrix: tests/render/invariants.test.js).
+//   Draw-time elements whose size is only known when drawn (hand pills, bet labels, pot labels, floaters) use
+//   the same solve (solvePlacement) against the same obstacles: placeHandPills, placeBetLabels, placePotLabels,
+//   placeFloater. The canvas banner band is L.banner.
+//
+// Adding a new element drawn above the figures: give it a rect, add the obstacles it must respect in priority
+// order (at least L.headRects for P1), place it with solvePlacement, and add it to the invariant tests.
 
 import { clamp } from './tween.js';
 
@@ -75,18 +113,184 @@ export function relSeat(seat, heroSeat, n) {
   return (((seat - h) % n) + n) % n;
 }
 
-function pushOutOfRect(p, dir, r) {
-  // Move point p along unit vector dir until it leaves rect r ({x0,y0,x1,y1}). No-op if outside.
-  if (p.x < r.x0 || p.x > r.x1 || p.y < r.y0 || p.y > r.y1) return;
-  let best = Infinity;
-  if (dir.x > 1e-3) best = Math.min(best, (r.x1 - p.x) / dir.x);
-  if (dir.x < -1e-3) best = Math.min(best, (r.x0 - p.x) / dir.x);
-  if (dir.y > 1e-3) best = Math.min(best, (r.y1 - p.y) / dir.y);
-  if (dir.y < -1e-3) best = Math.min(best, (r.y0 - p.y) / dir.y);
-  if (!Number.isFinite(best)) return;
-  p.x += dir.x * (best + 0.5);
-  p.y += dir.y * (best + 0.5);
+// ---------------------------------------------------------------------------------------------------------------
+// Rect helpers ({x0, y0, x1, y1})
+// ---------------------------------------------------------------------------------------------------------------
+
+export function rectsOverlap(a, b) {
+  return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 }
+
+function hitPad(a, b, p) {
+  return a.x0 < b.x1 + p && b.x0 < a.x1 + p && a.y0 < b.y1 + p && b.y0 < a.y1 + p;
+}
+
+function overlapArea(a, b) {
+  const w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), h = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+const growRect = (r, px, py = px) => ({ x0: r.x0 - px, x1: r.x1 + px, y0: r.y0 - py, y1: r.y1 + py });
+const unionRect = (a, b) => ({ x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1) });
+const boxAt = (x, y, w, h) => ({ x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 });
+const inCanvas = (r, W, H, m = 1) => r.x0 >= m && r.y0 >= m && r.x1 <= W - m && r.y1 <= H - m;
+
+/** Rect {x0,x1,y0,y1} of a centred {x,y,w,h} box, grown by `pad`. */
+export function plateRect(P, pad = 0) {
+  return { x0: P.x - P.w / 2 - pad, x1: P.x + P.w / 2 + pad, y0: P.y - P.h / 2 - pad, y1: P.y + P.h / 2 + pad };
+}
+
+/** Axis-aligned bounds of one card slot {x, y, w, rot} (the card is w x 1.4w, rotated). */
+export function slotRect(c) {
+  const co = Math.abs(Math.cos(c.rot)), si = Math.abs(Math.sin(c.rot));
+  const hw = c.w / 2, hh = (c.w * CARD_H) / 2;
+  const ex = hw * co + hh * si, ey = hw * si + hh * co;
+  return { x0: c.x - ex, x1: c.x + ex, y0: c.y - ey, y1: c.y + ey };
+}
+
+/** Bounds of a list of card slots. */
+export function slotsRect(slots) {
+  let r = null;
+  for (const s of slots) r = r ? unionRect(r, slotRect(s)) : slotRect(s);
+  return r;
+}
+
+/** The two card slots of an opponent (face-down: tight fan; tabled: spread), centred at `at`. */
+function fanSlots(at, w, rot, revealed) {
+  const spread = revealed ? w * 0.54 : w * 0.3, dr = revealed ? 0.05 : 0.12;
+  const c = Math.cos(rot), sn = Math.sin(rot);
+  return [
+    { x: at.x - c * spread, y: at.y - sn * spread, rot: rot - dr, w },
+    { x: at.x + c * spread, y: at.y + sn * spread, rot: rot + dr, w },
+  ];
+}
+
+/** The hero's two big cards centred at `at`. */
+function heroSlots(at, w) {
+  return [
+    { x: at.x - w * 0.36, y: at.y + w * 0.04, rot: -0.12, w },
+    { x: at.x + w * 0.36, y: at.y - w * 0.02, rot: 0.1, w },
+  ];
+}
+
+/** Bounding rect of the hero's two cards (see cardSlots) around centre (x, y) at card width w. */
+export function heroCardsRect(x, y, w) {
+  return slotsRect(heroSlots({ x, y }, w));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Figures: where the stick figure's head really is (mirrors Stickman.pose at rest, see stickman.js)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Head centre of a seated figure at rest (slump 0) or slumped (slump 1: a showdown loser / a player who mucked),
+ * plus the shoulders. S needs {anchor, view, facing, nx, ny, b}. Exact for the rest pose (the test compares it
+ * with Stickman.pose); breathing moves it by < 0.04 b.
+ */
+export function headAt(S, slump = 0, lean = 0) {
+  const b = S.b, r = 0.55 * b, view = S.view;
+  const inX = -S.nx, inY = -S.ny;
+  const sl = view === 'front' ? slump * 0.35 : slump;
+  const torso = (view === 'back' ? 1.1 : 1.55) * b * (1 - 0.12 * sl);
+  const lw = ((view === 'side' ? 0.3 : 0.1) + lean * 0.95 - sl * 0.05) * b;
+  const shx = S.anchor.x + inX * lw;
+  const shy = S.anchor.y - torso + inY * lw * (view === 'front' ? 0.75 : 0.6) + sl * 0.22 * b;
+  return {
+    x: shx + inX * lw * 0.22 + (view === 'side' ? (S.facing || 0) * 0.06 * b : 0),
+    y: shy - 0.2 * b - r + sl * 0.28 * b + (inY > 0 ? inY * lw * 0.15 : 0),
+    r, sh: { x: shx, y: shy },
+  };
+}
+
+/**
+ * Head keep-out (P1): the head disk at rest, slumped and leaning in to bet (lean up to 0.5: bets, calls, counting
+ * chips out; a shove or the winner's rake leans further for ~1 s), the hat crown above it (up to 1.4 r: the beanie's
+ * pom-pom), the cap brim and the idle look-around beside it.
+ */
+export const HEAD_LEAN = 0.5;
+export function headKeepOut(S) {
+  const b = S.b, hs = [headAt(S, 0), headAt(S, 1), headAt(S, 0, HEAD_LEAN)], r = hs[0].r;
+  const xs = hs.map((h) => h.x), ys = hs.map((h) => h.y);
+  return {
+    x0: Math.min(...xs) - r - 0.2 * b, x1: Math.max(...xs) + r + 0.2 * b,
+    y0: Math.min(...ys) - 1.4 * r - 0.04 * b, y1: Math.max(...ys) + r + 0.12 * b,
+  };
+}
+
+/** Upper torso (soft keep-out: cards prefer not to hide a player's chest). */
+function chestRect(S) {
+  const h = headAt(S, 0), b = S.b;
+  return { x0: h.sh.x - 0.55 * b, x1: h.sh.x + 0.55 * b, y0: h.sh.y - 0.05 * b, y1: h.sh.y + 0.75 * b };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The solver
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Lexicographic constraint placement (the core of change 0014).
+ *   cands   candidates sorted by ascending base `cost`
+ *   rectOf  (cand) => rect of the element at that candidate
+ *   cons    priority-ordered constraint list: each (rect) => true when VIOLATED (index 0 = highest priority)
+ *   soft    optional (rect) => extra cost >= 0 (preferences that are not invariants)
+ * Returns { cand, rect, mask } for the cheapest candidate violating nothing; if every candidate violates
+ * something, the one with the lexicographically smallest violation vector (it never breaks a higher-priority
+ * constraint to satisfy a lower one), cheapest among equals. mask has bit (cons.length - 1 - i) set when
+ * constraint i is violated.
+ */
+export function solvePlacement(cands, rectOf, cons, soft = null) {
+  let best = null;
+  const K = cons.length;
+  for (const c of cands) {
+    if (best && best.mask === 0 && c.cost >= best.total) break; // sorted by cost: nothing cheaper remains
+    const r = rectOf(c);
+    let mask = 0;
+    for (let i = 0; i < K; i++) {
+      // once the partial mask exceeds the best one this candidate cannot win: stop testing it
+      if (cons[i](r)) { mask |= 1 << (K - 1 - i); if (best && mask > best.mask) break; }
+    }
+    if (best && mask > best.mask) continue;
+    const total = c.cost + (soft ? soft(r) : 0);
+    if (!best || mask < best.mask || (mask === best.mask && total < best.total)) best = { cand: c, rect: r, mask, total, K };
+    if (best.mask === 0 && !soft) break;
+  }
+  return best;
+}
+
+/**
+ * Weight of a fallback for choosing the occupancy scale: the violation mask of a K-constraint solve aligned so
+ * that every kind of element's P1 bit weighs 64 (a head covered outweighs any number of lesser violations).
+ */
+function severity(mask, K) {
+  return mask ? mask * 2 ** (7 - K) : 0;
+}
+
+const range = (a, b, step) => { const o = []; for (let v = a; v <= b + 1e-9; v += step) o.push(Math.round(v * 1000) / 1000); return o; };
+const sym = (max, step) => { const o = [0]; for (const v of range(step, max, step)) o.push(v, -v); return o; };
+
+/** Candidate grid in a seat's frame: d inward (toward the felt centre), s along the rail, f = size factor. */
+function grid(ds, ss, fs, wIn, wOut, wS, wF) {
+  const out = [];
+  for (const d of ds) for (const s of ss) for (const f of fs) {
+    const move = (d >= 0 ? d * wIn : -d * wOut) + Math.abs(s) * wS;
+    out.push({ d, s, f, move, wF, cost: move + (1 - f) * wF });
+  }
+  out.sort((a, b) => a.cost - b.cost || Math.abs(a.s) - Math.abs(b.s) || a.d - b.d);
+  return out;
+}
+// Distances are in units of u x the seat's scale k. Sizes: f x the seat's grown size, never below 80 % of the
+// full-table size (gridFor: the rank stays >= 10 px on a phone).
+// Face-down cards: up to 4.4 inward, 6 along the rail.
+const DOWN_GRID = { id: 'down', list: grid([-1.2, -0.8, -0.4, ...range(0, 4.4, 0.4)], sym(6, 0.4), [1, 0.9, 0.8, 0.7, 0.6], 1, 2.5, 1.15, 10) };
+// Tabled cards: up to 5.2 inward, 6.4 along the rail.
+const TABLED_GRID = { id: 'tabled', list: grid([-1.2, -0.8, -0.4, ...range(0, 5.2, 0.4)], sym(6.4, 0.4), [1, 0.92, 0.85, 0.8, 0.72, 0.64, 0.56], 1, 2.5, 1.3, 9) };
+// Bet spots: 1.6 back toward the player to 2 further in, 3 along the rail (no shrinking: chips are chips).
+const BET_GRID = { id: 'bet', list: grid(range(-1.6, 2.4, 0.2), sym(4.8, 0.25), [1], 1, 1, 1.2, 0) };
+// ... with the label's side: toward the table's centre line (0), the other side (1), under (2) / over (3) the chips
+const BET_CANDS = [1, 0.8].flatMap((lf) => [0, 1, 2, 3].flatMap((side) => BET_GRID.list.map((c) => ({ ...c, side, lf, cost: c.cost + side * 0.8 + (1 - lf) * 12 })))).sort((a, b) => a.cost - b.cost);
+// The hero's cards: d = up (onto the felt), s = sideways (far enough to reach the hero's other side), down to
+// 70 % of the grown size.
+const HERO_GRID = { id: 'hero', list: grid([-1.6, -1.2, -0.8, -0.4, ...range(0, 2.4, 0.25)], sym(6, 0.3), [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.62, 0.55], 1, 2, 1, 8) };
 
 /**
  * Compute the full table layout.
@@ -95,12 +299,27 @@ function pushOutOfRect(p, dir, r) {
  * @param {number} seatCount 2..10
  * @param {number|null} heroSeat hero seat index, or null for a spectator (seat 0 at the bottom)
  * @param {{ scale?: number, occupied?: number[] }} [opts]
- *   scale    occupancy scale (occupancyScale(count of occupied seats)): seat elements (figures, plates,
- *            cards, chips, labels) grow up to 1.6x while the table, the seats' positions and the board stay;
- *   occupied seats that are taken (default: all). The scale is fitted PER SEAT so an occupied seat's plate
- *            never leaves the canvas or overlaps another occupied seat's plate (S.k = the seat's own scale).
+ *   scale    occupancy scale (occupancyScale(count of occupied seats)): seat elements (figures, plates, cards,
+ *            the hero's cards, chips, labels) grow up to 1.6x while the table, the seats' positions and the board
+ *            stay. The scale is UNIFORM (F-05): every occupied seat gets the same k = the largest value <= scale
+ *            at which the occupied plates neither overlap each other nor cover a head (S.k);
+ *   occupied seats that are taken (default: all).
  */
 export function computeLayout(W, H, seatCount, heroSeat, opts = {}) {
+  // The solve costs ~1-5 ms (more on a crowded tiny canvas, where the occupancy scale is searched); the renderer
+  // re-lays out on every frame of the occupancy-scale tween, so identical requests come from a small cache.
+  // Nothing mutates a layout after it is returned.
+  const key = [W, H, seatCount, heroSeat, Array.isArray(opts.occupied) ? opts.occupied.slice().sort((a, b) => a - b).join(',') : '*', (Number(opts.scale) || 1).toFixed(3)].join('|');
+  const hit = LAYOUT_CACHE.get(key);
+  if (hit) { LAYOUT_CACHE.delete(key); LAYOUT_CACHE.set(key, hit); return hit; }
+  const L = solveLayout(W, H, seatCount, heroSeat, opts);
+  LAYOUT_CACHE.set(key, L);
+  if (LAYOUT_CACHE.size > 48) LAYOUT_CACHE.delete(LAYOUT_CACHE.keys().next().value);
+  return L;
+}
+const LAYOUT_CACHE = new Map();
+
+function solveLayout(W, H, seatCount, heroSeat, opts) {
   W = Math.max(160, W || 0);
   H = Math.max(140, H || 0);
   const n = clamp(seatCount | 0 || 9, 2, 10);
@@ -108,9 +327,11 @@ export function computeLayout(W, H, seatCount, heroSeat, opts = {}) {
   const portrait = H > W * 1.05;
   const sc = clamp(Number(opts.scale) || 1, 1, 1.6);
   const occupied = Array.isArray(opts.occupied) ? new Set(opts.occupied) : null;
-  const isOcc = (s) => !occupied || occupied.has(s);
+  const isOcc = (s) => !occupied || occupied.has(s) || s === hero;
 
-  let u = portrait ? Math.min(W / 21.5, H / 27) : Math.min(W / 36, H / 18.5);
+  // portrait: at least 30 u of height (squarish portrait canvases such as a tablet were only 27 u tall and too
+  // crowded once the seats grow; phones are limited by their width and unchanged)
+  let u = portrait ? Math.min(W / 21.5, H / 30) : Math.min(W / 36, H / 18.5);
   u = clamp(u, 8, 42);
 
   // dealer + top players' heads and name plates (4.3u: the front-view figures sit up above the rail, owner A)
@@ -128,29 +349,31 @@ export function computeLayout(W, H, seatCount, heroSeat, opts = {}) {
   const railW = 0.86 * u;
   const feltRx = rx - railW, feltRy = ry - railW;
 
-  // Element sizes. Chips and labels follow the occupancy scale (fewer players -> bigger everything).
-  const chipR = 0.36 * u * sc;
+  // Element sizes. Chips and labels follow the occupancy scale (fewer players -> bigger everything): setScale()
+  // sizes them with the uniform seat scale k finally chosen (L.scale), so chips, amounts and plates match.
   const bw = Math.min(2.2 * u, (2 * feltRx * (portrait ? 0.76 : 0.8)) / 5.5, (2 * feltRy * 0.5) / 1.4);
   const bh = bw * 1.4;
   const smallW = 0.98 * u;                              // opponents' face-down cards (x the seat's scale)
   const revealW = clamp(bw * 0.8, 1.45 * u, 1.75 * u);  // opponents' cards once tabled (x the seat's scale)
-  const heroW = 2.45 * u;                               // hero's hole cards
+  const heroW = 2.45 * u;                               // hero's hole cards (x the seat's scale)
   const fig = 1.06;                                     // figure body unit relative to u
 
   const L = {
-    W, H, u, portrait, n, hero, cx, cy, rx, ry, railW, feltRx, feltRy, scale: sc,
-    chipR, chipRy: chipR * 0.55, chipTh: chipR * 0.34,
+    W, H, u, portrait, n, hero, cx, cy, rx, ry, railW, feltRx, feltRy,
     bw, bh, smallW, revealW, heroW, fig,
-    font: {
-      name: Math.max(10, Math.round(0.62 * u * sc)),
-      stack: Math.max(10, Math.round(0.68 * u * sc)),
-      label: Math.max(10, Math.round(0.66 * u * sc)),
-      small: Math.max(9, Math.round(0.56 * u * sc)),
-      big: Math.max(16, Math.round(1.45 * u)),
-    },
+    font: { big: Math.max(16, Math.round(1.45 * u)) },
     seats: [],
     board: [],
   };
+  const setScale = (s) => {
+    L.scale = s;
+    L.chipR = 0.36 * u * s; L.chipRy = L.chipR * 0.55; L.chipTh = L.chipR * 0.34;
+    L.font.name = Math.max(10, Math.round(0.62 * u * s));
+    L.font.stack = Math.max(10, Math.round(0.68 * u * s));
+    L.font.label = Math.max(10, Math.round(0.66 * u * s));
+    L.font.small = Math.max(9, Math.round(0.56 * u * s));
+  };
+  setScale(sc);
 
   // ---- centre: board, pot, dealer, deck, burn, muck -------------------------------------------
   const topFelt = cy - feltRy;
@@ -172,6 +395,13 @@ export function computeLayout(W, H, seatCount, heroSeat, opts = {}) {
     L.potRect = { x0: cx - 4.6 * u, x1: cx + 4.6 * u, y0: potY - 1.5 * u, y1: potY + 1.0 * u };
   }
   L.potSpacing = 3.6 * u;
+  // The pot zone (P4): the main pot's amount label and the "total" line, at a nominal label width (the widest
+  // realistic "Pot 999,999"). Nothing drawn above the felt may cover it. Its side of the pile (below by default)
+  // is chosen after the hero's cards are placed (step 3b).
+  L.potLabelSide = 'below';
+  L.potZone = potZoneRect(L);
+  // the main pot's chip pile (soft keep-out for the hero's cards)
+  L.potPileRect = { x0: L.pot.x - 1.7 * u * sc, x1: L.pot.x + 1.7 * u * sc, y0: L.pot.y - 1.4 * u * sc, y1: L.pot.y + 0.45 * u * sc };
 
   L.dealer = { x: cx, y: cy - ry + 0.3 * u, scale: 1, view: 'front', facing: 0 };
   L.deck = { x: cx - 1.1 * u, y: topFelt + 0.95 * u };
@@ -233,10 +463,10 @@ export function computeLayout(W, H, seatCount, heroSeat, opts = {}) {
     let bet = at(2.95 * uk, 0.05 * uk);
     let button = at(2.15 * u, -2.35 * uk); // pile side: clear of the hole cards, tabled or not
     const cardRot = view === 'side' ? (facing > 0 ? -0.16 : 0.16) : 0;
-    const hk = 1 + (k - 1) * 0.5; // the hero's cards are big already: they grow half as much
     if (isHero) {
+      // the hero's cards grow with the table like everything else (F-05: they used to stay at 44 px)
       stack = { x: felt.x - 2.75 * uk, y: felt.y - 1.0 * uk };
-      cards = { x: felt.x + 2.6 * u * hk, y: felt.y - 2.0 * u * hk };
+      cards = { x: felt.x + 2.6 * uk, y: felt.y - 2.0 * uk };
       bet = { x: felt.x, y: felt.y - (portrait ? 4.2 : 3.3) * uk };
       button = { x: felt.x - 4.7 * uk, y: felt.y - 2.3 * uk };
     }
@@ -247,13 +477,12 @@ export function computeLayout(W, H, seatCount, heroSeat, opts = {}) {
       pushOutOfRect(p, outN, L.potRect);
     }
     // the button's own radius (0.5u) clear of the board and of the dealer's props
-    const br = 0.55 * u, grow = (r) => ({ x0: r.x0 - br, x1: r.x1 + br, y0: r.y0 - br, y1: r.y1 + br });
-    pushOutOfRect(button, outN, grow(L.boardRect));
-    pushOutOfRect(button, { x: Math.sign(button.x - cx) || 1, y: 0 }, grow(L.propsRect));
-    // the top seats' piles and cards (bigger when short-handed) stay clear of the deck / burn / muck
-    const pr = 1.3 * chipR * k;
-    pushOutOfRect(stack, { x: Math.sign(stack.x - cx) || 1, y: 0 }, { x0: L.propsRect.x0 - pr, x1: L.propsRect.x1 + pr, y0: L.propsRect.y0 - pr, y1: L.propsRect.y1 + pr });
-    pushOutOfRect(cards, { x: Math.sign(cards.x - cx) || 1, y: 0 }, { x0: L.propsRect.x0 - 0.6 * u * k, x1: L.propsRect.x1 + 0.6 * u * k, y0: L.propsRect.y0, y1: L.propsRect.y1 + 0.6 * u * k });
+    const br = 0.55 * u;
+    pushOutOfRect(button, outN, growRect(L.boardRect, br));
+    pushOutOfRect(button, { x: Math.sign(button.x - cx) || 1, y: 0 }, growRect(L.propsRect, br));
+    // the top seats' piles (bigger when short-handed) stay clear of the deck / burn / muck
+    const pr = 1.3 * 0.36 * u * k; // the pile's chip radius at this seat's scale
+    pushOutOfRect(stack, { x: Math.sign(stack.x - cx) || 1, y: 0 }, growRect(L.propsRect, pr));
 
     // Rest positions for the two hands.
     //   Back views (QA-15): forearms on the padded rail, elbows out, hands near the rail line either side of the
@@ -274,217 +503,475 @@ export function computeLayout(W, H, seatCount, heroSeat, opts = {}) {
       else rest = restA.x < restB.x ? [restA, restB] : [restB, restA];
     }
 
-    // Tabled (revealed) cards: a little further onto the felt, and never over the board.
-    const sW = smallW * k, rW = revealW * k;
-    const revealAt = { x: cards.x - nx * 0.25 * uk, y: cards.y - ny * 0.25 * uk };
-    if (!isHero) {
-      const rr = L.boardRect, ex = rW * 0.95, ey = rW * 0.85;
-      pushOutOfRect(revealAt, outN, { x0: rr.x0 - ex, x1: rr.x1 + ex, y0: rr.y0 - ey, y1: rr.y1 + ey });
-    }
-
     // Name plate: above the head for players behind the table, under the hips otherwise
     // (for back views it is the chair back, covering the lower torso).
     let plate;
     if (view === 'front') plate = { x: anchor.x, y: anchor.y - (1.55 + 0.2 + 1.1) * b - 0.22 * u - ph / 2 };
     else if (view === 'side') plate = { x: anchor.x - nx * 0.3 * uk, y: anchor.y + 0.95 * uk };
     else plate = { x: anchor.x, y: anchor.y + 0.2 * b }; // the chair back: the shoulders and chest stay visible
-    // where the head is at rest (approximate; keep-out for everyone's cards)
-    const head = view === 'front' ? { x: anchor.x, y: anchor.y - 2.3 * b }
-      : view === 'side' ? { x: anchor.x - nx * 0.3 * b, y: anchor.y - 2.35 * b }
-        : { x: anchor.x, y: anchor.y - 1.85 * b };
+    // a plate that would leave the canvas slides inside it (F-05: the seat used to shrink instead)
     const px = clamp(plate.x, pw / 2 + 2, W - pw / 2 - 2), py = clamp(plate.y, ph / 2 + 2, H - ph / 2 - 2);
-    const clampDist = Math.abs(px - plate.x) + Math.abs(py - plate.y);
     plate = { x: px, y: py, w: pw, h: ph };
-    return {
+    const S = {
       // behind: the figure sits behind the table (upper half) and is drawn clipped by the rail. Side seats on the
       // lower half sit IN FRONT of the table edge: clipping them by the rail line removed their torso ("players
       // under the table", owner item A).
       seat, rel: F.rel, t: F.t, theta: F.th, view, facing, scale: persp, k, b, behind: view !== 'back' && ny < 0, hero: isHero,
-      nx, ny, tx, ty, outer, felt, anchor, head, stack, cards, revealAt, cardRot, bet, button, rest, restElbow, plate, clampDist,
-      smallW: sW, revealW: rW, heroW: heroW * hk,
+      nx, ny, tx, ty, outer, felt, anchor, stack, cards, revealAt: { x: cards.x, y: cards.y }, cardRot, bet, button, rest, restElbow, plate,
+      smallW: smallW * k, revealW: revealW * k, heroW: heroW * k,
       // floating action labels sit just above the top edge of the name plate (see Effects.drawFloaters)
       label: { x: plate.x, y: plate.y - ph / 2 },
     };
+    const h = headAt(S, 0);
+    S.head = { x: h.x, y: h.y };
+    S.headR = h.r;
+    S.headRect = headKeepOut(S);
+    S.chestRect = chestRect(S);
+    return S;
   };
 
-  // Fit the occupancy scale per seat: an occupied seat's plate may not be pushed off the canvas, and two
-  // occupied seats' plates may not overlap (owner item C). Seats that do not fit shrink 0.05 at a time.
-  const ks = frames.map((F) => (isOcc(F.seat) ? sc : 1));
-  let seats = frames.map((F, s) => geom(F, ks[s]));
-  for (let it = 0; it < 14 && sc > 1; it++) {
-    let changed = false;
-    const shrink = (s) => { if (ks[s] > 1) { ks[s] = Math.max(1, ks[s] - 0.05); changed = true; } };
-    for (const S of seats) if (isOcc(S.seat) && S.clampDist > 1 && ks[S.seat] > 1) shrink(S.seat);
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        if (!isOcc(i) || !isOcc(j)) continue;
-        if (rectsOverlap(plateRect(seats[i].plate, 3), plateRect(seats[j].plate, 3))) { shrink(i); shrink(j); }
-      }
-    }
-    if (!changed) break;
-    seats = frames.map((F, s) => geom(F, ks[s]));
+  // ---- 1. the uniform occupancy scale (F-05) ----------------------------------------------------------------
+  // Every occupied seat (and the hero's cards) gets the same k: the largest k <= sc (0.05 steps) at which the
+  // WHOLE priority-ordered placement below (plates, the hero's cards + pot label, bet spots, face-down and tabled
+  // cards) is clean, i.e. no element had to fall back to a violation. If no k is clean, the k with the fewest
+  // fallbacks (the largest among equals) is used. Empty seats keep k = 1.
+  const dealerS = { anchor: L.dealer, view: 'front', facing: 0, nx: 0, ny: -1, b: u * fig * 1.04 };
+  const dealerKeep = headKeepOut(dealerS);
+  // the dealer's body (shoulders to hip) and props: no plate goes over them (a heads-up top seat's plate used to)
+  const dsh = headAt(dealerS, 0).sh;
+  const dealerBody = { x0: dsh.x - 0.75 * dealerS.b, x1: dsh.x + 0.75 * dealerS.b, y0: dsh.y - 0.1 * dealerS.b, y1: L.dealer.y };
+  const pot0 = { pot: { ...L.pot }, potAlt: L.potAlt ? { ...L.potAlt } : null, potRect: { ...L.potRect }, potPileRect: { ...L.potPileRect } };
+  let bestK = null;
+  const kLog = [];
+  for (let kAll = sc; ; kAll = Math.max(1, Math.round((kAll - 0.05) * 100) / 100)) {
+    const fails = placeAll(kAll);
+    kLog.push([kAll, fails, L.fallbackLog.join(' ')]);
+    if (!bestK || fails < bestK.fails) bestK = { k: kAll, fails };
+    if (fails === 0 || kAll <= 1 + 1e-9) break;
   }
+  if (Math.abs(bestK.k - L.seatK) > 1e-9) placeAll(bestK.k);
+  L.placementFallbacks = bestK.fails;
+  L.kLog = kLog; // [k tried, weighted fallbacks, which elements] (debugging / tests)
+  const seats = L.seats;
+
+  /** Place everything at the uniform seat scale kAll; returns the number of elements that had to fall back. */
+  function placeAll(kAll) {
+  let fails = 0;
+  const log = (L.fallbackLog = []);
+  L.pot = { ...pot0.pot }; L.potRect = { ...pot0.potRect }; L.potPileRect = { ...pot0.potPileRect };
+  if (pot0.potAlt) L.potAlt = { ...pot0.potAlt };
+  setScale(kAll);
+  L.potLabelSide = 'below'; L.potZone = potZoneRect(L); L.potSpotsFor = null;
+  L.potPileRect = { x0: L.pot.x - 1.7 * u * kAll, x1: L.pot.x + 1.7 * u * kAll, y0: L.pot.y - 1.4 * u * kAll, y1: L.pot.y + 0.45 * u * kAll };
+  const seats = frames.map((F) => geom(F, isOcc(F.seat) ? kAll : 1));
+  const plateFails = placePlates(seats, isOcc, W, H, cx, dealerKeep, L.boardRect, [dealerBody, L.propsRect]);
+  if (plateFails) log.push('plates x' + plateFails);
+  fails += plateFails * 128; // a plate on a head (P1) outweighs everything
+  L.seatK = kAll;
   L.seats = seats;
-  // Empty seats keep a small "Empty seat" plate; it is hidden when it would cover an occupied seat's plate or
-  // chip pile (those grow with the occupancy scale).
-  for (const S of seats) {
-    const pr = plateRect(S.plate, 2);
-    S.plateHidden = !isOcc(S.seat) && seats.some((O) => O !== S && isOcc(O.seat) && (rectsOverlap(pr, plateRect(O.plate, 2))
-      || rectsOverlap(pr, { x0: O.stack.x - 1.4 * u * O.k, x1: O.stack.x + 1.4 * u * O.k, y0: O.stack.y - 1.6 * u * O.k, y1: O.stack.y + 0.6 * u * O.k })));
-  }
+  L.seatScale = Math.round(kAll * 1000) / 1000;
+  L.occupied = seats.filter((S) => isOcc(S.seat)).map((S) => S.seat);
 
-  // Keep-outs for the cards (owner item B, QA-08):
-  //  1. every seat's tabled and face-down cards stay off every name plate and every occupied seat's head
-  //     (they slide inward, toward the felt), so cards drawn above the figures never hide a face;
-  const plates = seats.filter((S) => !S.plateHidden).map((S) => plateRect(S.plate, 3));
-  const heads = seats.filter((S) => isOcc(S.seat)).map((S) => ({ x0: S.head.x - 0.72 * S.b, x1: S.head.x + 0.72 * S.b, y0: S.head.y - 0.72 * S.b, y1: S.head.y + 0.72 * S.b }));
-  const blocks = plates.concat(heads);
-  for (const S of seats) {
-    if (S.hero) continue;
-    for (const [p, w, spread] of [[S.revealAt, S.revealW, 0.54], [S.cards, S.smallW, 0.3]]) {
-      const hx = w * (spread + 0.55), hy = w * CARD_H * 0.55;
-      for (let pass = 0; pass < 3; pass++) {
-        for (const r of blocks) pushOutOfRect(p, { x: -S.nx, y: -S.ny }, { x0: r.x0 - hx, x1: r.x1 + hx, y0: r.y0 - hy, y1: r.y1 + hy });
-      }
-    }
-  }
-  //  1b. two seats' tabled cards never overlap: overlapping pairs are pushed apart along the line between them
-  //      (a few passes), then kept on the felt;
-  const tabled = seats.filter((S) => !S.hero && isOcc(S.seat));
-  const trect = (S) => {
-    const hx = S.revealW * 1.1, hy = S.revealW * CARD_H * 0.55;
-    return { x0: S.revealAt.x - hx, x1: S.revealAt.x + hx, y0: S.revealAt.y - hy, y1: S.revealAt.y + hy };
+  // ---- 2. fixed obstacles -----------------------------------------------------------------------------------
+  const occSeats = seats.filter((S) => isOcc(S.seat));
+  const dh = headAt(dealerS, 0);
+  L.dealerHead = { x: dh.x, y: dh.y, r: dh.r };
+  L.headRects = occSeats.map((S) => S.headRect).concat([dealerKeep]);
+  const plates = occSeats.map((S) => plateRect(S.plate, 2));
+  const chests = occSeats.map((S) => S.chestRect);
+
+  const hitsAny = (list, pad) => (r) => { for (const q of list) if (hitPad(q, r, pad)) return true; return false; };
+  const offCanvas = (r) => !inCanvas(r, W, H, 1);
+  const softArea = (list, wgt) => (r) => { let a = 0; for (const q of list) a += overlapArea(q, r); return (a / (u * u)) * wgt; };
+
+  // ---- 3. the hero's cards (P2) and the main pot's label (P4), solved jointly ---------------------------------
+  // Both want the bottom centre of the felt (on tall portrait felts at a high occupancy scale they cannot both
+  // have it). For every side of the pot pile where the label itself is clear of heads, the board and the canvas
+  // (below, below-left, below-right, above, right, left), the hero's cards are solved with that label as a hard
+  // obstacle; the best combination wins (the hero's violations first, then the hero's cost, then the side).
+  // If no side works, the pot itself slides along the felt (portrait felts: +-0.3 / +-0.55 of the felt radius).
+  let heroRect = null;
+  const sides = ['below', 'belowL', 'belowR', 'above', 'right', 'left'];
+  const labelOk = (z) => !hitsAny(L.headRects, 0)(z) && !hitsAny([L.boardRect], 0)(z) && !hitsAny(plates, 1)(z) && !offCanvas(z);
+  const optionsAt = (dx, base, swap = false) => {
+    const at = swap ? L.potAlt : L.pot;
+    const Lp = dx || swap ? { ...L, pot: { x: at.x + dx, y: at.y } } : L;
+    const ddx = at.x + dx - L.pot.x;
+    const pile = { ...L.potPileRect, x0: L.potPileRect.x0 + ddx, x1: L.potPileRect.x1 + ddx };
+    // the label at full size, then at 85 % (placePotLabels shrinks it the same way at draw time)
+    return [1, 0.85].flatMap((f) => sides.map((side, i) => ({ side, dx, swap, pile, cost: base + i * 0.75 + (1 - f) * 13, zone: potZoneRect(Lp, side, f) })))
+      .filter((o) => labelOk(o.zone)).sort((a, b) => a.cost - b.cost);
   };
-  for (let pass = 0; pass < 6; pass++) {
-    let moved = false;
-    for (let i = 0; i < tabled.length; i++) {
-      for (let j = i + 1; j < tabled.length; j++) {
-        const A = tabled[i], B = tabled[j], ra = trect(A), rb = trect(B);
-        const ox = Math.min(ra.x1, rb.x1) - Math.max(ra.x0, rb.x0), oy = Math.min(ra.y1, rb.y1) - Math.max(ra.y0, rb.y0);
-        if (ox <= 0 || oy <= 0) continue;
-        // separate along the axis that needs the smaller move
-        if (ox < oy) { const s = A.revealAt.x < B.revealAt.x ? -1 : 1; A.revealAt.x += s * (ox / 2 + 1); B.revealAt.x -= s * (ox / 2 + 1); }
-        else { const s = A.revealAt.y < B.revealAt.y ? -1 : 1; A.revealAt.y += s * (oy / 2 + 1); B.revealAt.y -= s * (oy / 2 + 1); }
-        moved = true;
-      }
-    }
-    if (!moved) break;
-  }
-  for (const S of tabled) {
-    const hx = S.revealW * 1.1, hy = S.revealW * CARD_H * 0.55;
-    S.revealAt.x = clamp(S.revealAt.x, hx + 2, W - hx - 2);
-    S.revealAt.y = clamp(S.revealAt.y, hy + 2, H - hy - 2);
-    // the board always wins: tabled cards never cover a community card (outward, toward the player)
-    const rr = L.boardRect, ex = S.revealW * 0.95, ey = S.revealW * 0.85;
-    const boardBlock = { x0: rr.x0 - ex, x1: rr.x1 + ex, y0: rr.y0 - ey, y1: rr.y1 + ey };
-    pushOutOfRect(S.revealAt, { x: S.nx, y: S.ny }, boardBlock);
-  }
-  //  2. the hero's big cards stay off the neighbours' plates and the floater band above them (QA-08: the right
-  //     neighbour's name and FOLD tag were under the hero's card): move the cards left/up a little, then
-  //     shrink them, whichever clears first;
-  if (hero != null) fitHeroCards(L, seats[hero], seats, u);
-  //  3. the neighbours' cards stay out of the hero's card zone.
+  // Short landscape tables keep the pots beside the board: the main pot goes on the side AWAY from the hero's
+  // cards (the hero's right-hand neighbours need that room for their cards), the other side if that fails.
+  const swapFirst = potSide && hero != null && seats[hero].cards.x > cx;
+  const tiers = potSide ? [optionsAt(0, 0, swapFirst), optionsAt(0, 2, !swapFirst)] : [optionsAt(0, 0)];
+  if (!potSide) for (const f of [0.3, -0.3, 0.55, -0.55]) tiers.push(optionsAt(f * feltRx, 3 + Math.abs(f) * 6));
+  if (!tiers.some((t) => t.length)) tiers.unshift([{ side: 'below', dx: 0, pile: L.potPileRect, cost: 0, zone: potZoneRect(L, 'below') }]);
+  let chosen = null;
   if (hero != null) {
     const Hs = seats[hero];
-    const hw = Hs.heroW * 1.45, hh = Hs.heroW * CARD_H * 0.75;
-    for (const S of seats) {
-      if (S.hero) continue;
-      for (const p of [S.revealAt, S.cards]) {
-        const w = p === S.revealAt ? S.revealW : S.smallW;
-        const ex = w * 0.85, ey = w * 0.8;
-        const r = { x0: Hs.cards.x - hw - ex, x1: Hs.cards.x + hw + ex, y0: Hs.cards.y - hh - ey, y1: Hs.cards.y + hh + ey };
-        const dx = p.x - Hs.cards.x, dy = p.y - Hs.cards.y, dl = Math.hypot(dx, dy) || 1;
-        pushOutOfRect(p, { x: dx / dl, y: dy / dl }, r);
+    // neighbours' plates (P5) and the band above them where "FOLD" / "RAISE TO ..." pop (QA-08; soft now: the
+    // floaters themselves are placed off the hero's cards by placeFloater)
+    const heroPlates = occSeats.filter((S) => !S.hero).map((S) => plateRect(S.plate, 3));
+    const bands = occSeats.filter((S) => !S.hero).map((S) => { const r = plateRect(S.plate, 3); r.y1 = r.y0; r.y0 -= 1.0 * u * S.k; return r; });
+    const p0 = Hs.cards, w0 = Hs.heroW, uk = u * Hs.k;
+    const bandSoft = softArea(bands, 0.4);
+    const heroGrid = gridFor(HERO_GRID, Hs.k, 0.7, false);
+    let best = null;
+    for (const tier of tiers) {
+      for (const o of tier) {
+        // the pot's chips (layer 2, under everything) are only a preference: covering a few chips beats leaving
+        // the canvas
+        const pileSoft = softArea([o.pile], 0.8);
+        const res = solvePlacement(heroGrid, (c) => heroCardsRect(p0.x + c.s * uk, p0.y - c.d * uk, w0 * c.f), [
+          hitsAny(L.headRects, 0),     // P1
+          hitsAny([L.boardRect], 0),   // P4 board
+          hitsAny([o.zone], 2),        // P4 pot label
+          hitsAny(heroPlates, 0),      // P5
+          offCanvas,                   // P7
+        ], (r) => bandSoft(r) + pileSoft(r));
+        const total = res.total + o.cost;
+        if (!best || res.mask < best.res.mask || (res.mask === best.res.mask && total < best.total)) best = { res, total, o };
+        if (best.res.mask === 0 && o.cost === 0) break; // the default spot works
       }
+      if (best && best.res.mask === 0) break; // shift the pot only if no side of the centred pot works
     }
+    const c = best.res.cand;
+    fails += severity(best.res.mask, 5); if (best.res.mask) log.push('hero:' + best.res.mask);
+    Hs.cards = { x: p0.x + c.s * uk, y: p0.y - c.d * uk };
+    Hs.revealAt = { x: Hs.cards.x, y: Hs.cards.y };
+    Hs.heroW = w0 * c.f;
+    heroRect = best.res.rect;
+    chosen = best.o;
+  } else chosen = tiers.find((t) => t.length)[0];
+  L.potLabelSide = chosen.side;
+  L.potZone = chosen.zone;
+  if (chosen.swap) {
+    // the main pot (and every even-numbered side pot, potSpots) on the other side of the board
+    const p = L.pot;
+    L.pot = L.potAlt; L.potAlt = p;
+    L.potPileRect = chosen.pile;
   }
-  //  4. last resort: tabled cards that still sit on a plate (the pushes above can conflict when seats are
-  //     scaled up) slide sideways along the rail to the nearest spot clear of plates, the board and the hero's cards
+  if (chosen.dx) {
+    L.pot = { x: L.pot.x + chosen.dx, y: L.pot.y };
+    L.potRect = { ...L.potRect, x0: L.potRect.x0 + chosen.dx, x1: L.potRect.x1 + chosen.dx };
+    L.potPileRect = chosen.pile;
+  }
+  L.heroCardsRect = heroRect;
+  const heroList = heroRect ? [heroRect] : [];
+  const center = [L.boardRect, L.potZone];
+
+  // ---- 4. face-down cards of every other occupied seat ------------------------------------------------------
+  // Crowded seats first: the hero's neighbours (next to the hero's cards and the pot), then outward around the
+  // table (rel 1, n-1, 2, n-2, ...); a spectator's bottom seat (rel 0) first of all.
+  const others = occSeats.filter((S) => !S.hero).sort((a, b) => crowdRank(a.rel, n) - crowdRank(b.rel, n));
+  const props = [L.propsRect];
+  const onHeads = hitsAny(L.headRects, 0), onHero = hitsAny(heroList, 1.5), onCentre = hitsAny(center, 0);
+  const onPlates = hitsAny(plates, 0), onProps = hitsAny(props, 0), chestCost = softArea(chests, 0.6);
+  // every seat's bet spot: the chips pushed forward and the amount label beside them, placed before the face-down
+  // cards (which then keep off it: P6, a bet label must not hide under cards), clear of heads, the hero's cards,
+  // the board, the pot label, plates and each other.
+  const betZones = [];
   {
-    const br = L.boardRect;
-    const Hs = hero != null ? seats[hero] : null;
-    const heroZone = Hs ? heroCardsRect(Hs.cards.x, Hs.cards.y, Hs.heroW) : null;
-    for (const S of tabled) {
-      const hx = S.revealW * 1.05, hy = S.revealW * CARD_H * 0.5;
-      const box = (p) => ({ x0: p.x - hx, x1: p.x + hx, y0: p.y - hy, y1: p.y + hy });
-      const bad = (p) => plates.some((r) => rectsOverlap(r, box(p))) || heads.some((r) => rectsOverlap(r, box(p)))
-        || rectsOverlap(br, box(p)) || (heroZone && rectsOverlap(heroZone, box(p)))
-        || p.x < hx || p.x > W - hx || p.y < hy || p.y > H - hy;
-      if (!plates.some((r) => rectsOverlap(r, box(S.revealAt)))) continue;
-      let found = null;
-      const s2 = Math.SQRT1_2;
-      const dirs = [[S.tx, S.ty], [-S.tx, -S.ty], [-S.nx, -S.ny],
-        [(S.tx - S.nx) * s2, (S.ty - S.ny) * s2], [(-S.tx - S.nx) * s2, (-S.ty - S.ny) * s2]];
-      for (let step = 1; step <= 32 && !found; step++) {
-        const d = step * 0.25 * u;
-        for (const [ax, ay] of dirs) {
-          const p = { x: S.revealAt.x + ax * d, y: S.revealAt.y + ay * d };
-          if (!bad(p)) { found = p; break; }
-        }
-      }
-      if (found) S.revealAt = found;
+    const onB = hitsAny(betZones, 2);
+    for (const S of occSeats.slice().sort((a, b) => crowdRank(a.rel, n) - crowdRank(b.rel, n))) {
+      const p0 = { x: S.bet.x, y: S.bet.y }, uk = u * S.k;
+      const res = solvePlacement(BET_CANDS, (c) => betZone(L, S, frameAt(S, p0, c, uk), c.side, c.lf), [
+        onHeads,
+        onHero,
+        onCentre,
+        (r) => onPlates(r) || onB(r),
+        offCanvas,
+      ]);
+      fails += severity(res.mask, 5); if (res.mask) log.push('bet' + S.seat + ':' + res.mask);
+      S.bet = frameAt(S, p0, res.cand, uk);
+      S.betSide = res.cand.side; S.betScale = res.cand.lf; // the label's side and size, tried first by placeBetLabels
+      S.betZone = res.rect;
+      betZones.push(res.rect);
     }
   }
-  L.heroW = hero != null ? seats[hero].heroW : heroW;
+  L.betZones = betZones;
+  const onBets = hitsAny(betZones, 0), betCost = softArea(betZones, 0.4);
+  const down0 = new Map(others.map((S) => [S, { x: S.cards.x, y: S.cards.y }]));
+  fails += placeGroup(others, (S, placed) => {
+    const p0 = down0.get(S), w0 = smallW * S.k, uk = u * S.k;
+    const onPlaced = hitsAny(placed, 1);
+    const res = solvePlacement(gridFor(DOWN_GRID, S.k), (c) => slotsRect(fanSlots(frameAt(S, p0, c, uk), w0 * c.f, S.cardRot, false)), [
+      onHeads,                            // P1
+      onHero,                             // P2
+      onCentre,                           // P4
+      onPlates,                           // P5
+      (r) => onProps(r) || onPlaced(r) || onBets(r), // P6
+      offCanvas,                          // P7
+    ], chestCost);
+    return { res, apply: () => { S.cards = frameAt(S, p0, res.cand, uk); S.smallW = w0 * res.cand.f; S.cardsRect = res.rect; } };
+  }, log, 'down');
+  const downRects = others.map((S) => S.cardsRect);
+
+  // ---- 5. tabled cards: pairwise apart for EVERY pair of seats (any subset can show down) -------------------
+  fails += placeGroup(others, (S, placed) => {
+    const uk = u * S.k;
+    const p0 = { x: S.cards.x - S.nx * 0.25 * uk, y: S.cards.y - S.ny * 0.25 * uk }, w0 = revealW * S.k;
+    const myDown = S.cardsRect;
+    const downCost = softArea(downRects.filter((r) => r !== myDown), 0.5);
+    const onPlaced = hitsAny(placed, 1.5);
+    const res = solvePlacement(gridFor(TABLED_GRID, S.k), (c) => slotsRect(fanSlots(frameAt(S, p0, c, uk), w0 * c.f, S.cardRot, true)), [
+      onHeads,                            // P1
+      onHero,                             // P2
+      onPlaced,                           // P3
+      onCentre,                           // P4
+      onPlates,                           // P5
+      onProps,                            // P6
+      offCanvas,                          // P7
+    ], (r) => downCost(r) + chestCost(r) + betCost(r));
+    return { res, apply: () => { S.revealAt = frameAt(S, p0, res.cand, uk); S.revealW = w0 * res.cand.f; S.revealRect = res.rect; } };
+  }, log, 'tabled');
+
+  // ---- 5b. side pots: for 2-4 pots, every pot (its pile + amount label) is placed in turn, starting from the
+  // usual row under the board, clear of heads, every card that can be on the table, the board, the plates, the
+  // bet spots and the pots placed before it (P4: a pot label is never under a card).
+  {
+    const allCards = heroList.concat(downRects, others.map((S) => S.revealRect));
+    const N = nominalPotLabel(L);
+    const lw = N.w * 1.08; // "Side 2 1.25M" is a little wider than "Pot 999,999"
+    const zoneAt = (p) => ({ x0: p.x - Math.max(lw / 2, 1.7 * L.chipR), x1: p.x + Math.max(lw / 2, 1.7 * L.chipR), y0: p.y - 2.6 * L.chipR, y1: p.y + L.chipRy + L.chipTh + L.font.label * 0.95 + N.h / 2, p });
+    // the pile stays on the felt
+    const offFelt = (r) => { const ex = (r.p.x - cx) / (feltRx - 1.2 * L.chipR), ey = (r.p.y - cy) / (feltRy - 1.2 * L.chipR); return ex * ex + ey * ey > 1; };
+    const OFFS = [];
+    for (const dy of range(-3, 6, 0.5)) for (const dx of sym(7, 0.5)) OFFS.push({ dx, dy, cost: Math.abs(dx) * 0.8 + Math.abs(dy) });
+    OFFS.sort((a, b) => a.cost - b.cost);
+    L.potSpotsFor = {};
+    for (let k = 2; k <= 4; k++) {
+      const base = potSpots(L, k, lw + 0.4 * u);
+      const placed = [];
+      let clean = true;
+      const spots = base.map((p) => {
+        const res = solvePlacement(OFFS, (c) => zoneAt({ x: p.x + c.dx * u, y: p.y + c.dy * u }), [
+          hitsAny(L.headRects, 0),
+          hitsAny(allCards, 1),
+          (r) => hitsAny([L.boardRect], 0)(r) || hitsAny(placed, 2)(r) || offFelt(r),
+          hitsAny(plates, 1),
+          (r) => hitsAny(betZones, 0)(r) || offCanvas(r),
+        ]);
+        if (res.mask) clean = false;
+        placed.push(res.rect);
+        return { x: p.x + res.cand.dx * u, y: p.y + res.cand.dy * u };
+      });
+      // a crowded full table has no spot clear of every card that MIGHT be shown: keep the classic row there
+      // (placePotLabels still keeps each label off the cards actually on the table)
+      if (clean) L.potSpotsFor[k] = spots;
+    }
+  }
+
+  // Empty seats keep a small "Empty seat" plate (lowest priority): hidden when it would cover anything placed.
+  const taken = plates.concat(L.headRects, [L.boardRect, L.potZone], heroList, downRects, others.map((S) => S.revealRect),
+    occSeats.map((O) => ({ x0: O.stack.x - 1.4 * u * O.k, x1: O.stack.x + 1.4 * u * O.k, y0: O.stack.y - 1.6 * u * O.k, y1: O.stack.y + 0.6 * u * O.k })));
+  for (const S of seats) {
+    S.plateHidden = !isOcc(S.seat) && taken.some((r) => hitPad(r, plateRect(S.plate, 2), 0));
+  }
+  return fails;
+  } // placeAll
+
+  L.heroW = hero != null ? seats[hero].heroW : heroW * L.seatK;
   // Draw order for bodies: far (top) first.
   L.depthOrder = seats.slice().sort((a, b) => a.anchor.y - b.anchor.y).map((s) => s.seat);
+  // The canvas banner band (level-up, break, bubble, ITM, final table): over the board, clear of every head and
+  // occupied plate (F-06).
+  L.banner = bannerBand(L);
+  // ---- 6. final invariant pass --------------------------------------------------------------------------------
+  L.violations = layoutViolations(L);
   return L;
 }
 
-/** Rect {x0,x1,y0,y1} of a centred {x,y,w,h} box, grown by `pad`. */
-export function plateRect(P, pad = 0) {
-  return { x0: P.x - P.w / 2 - pad, x1: P.x + P.w / 2 + pad, y0: P.y - P.h / 2 - pad, y1: P.y + P.h / 2 + pad };
+function pushOutOfRect(p, dir, r) {
+  // Move point p along unit vector dir until it leaves rect r ({x0,y0,x1,y1}). No-op if outside.
+  if (p.x < r.x0 || p.x > r.x1 || p.y < r.y0 || p.y > r.y1) return;
+  let best = Infinity;
+  if (dir.x > 1e-3) best = Math.min(best, (r.x1 - p.x) / dir.x);
+  if (dir.x < -1e-3) best = Math.min(best, (r.x0 - p.x) / dir.x);
+  if (dir.y > 1e-3) best = Math.min(best, (r.y1 - p.y) / dir.y);
+  if (dir.y < -1e-3) best = Math.min(best, (r.y0 - p.y) / dir.y);
+  if (!Number.isFinite(best)) return;
+  p.x += dir.x * (best + 0.5);
+  p.y += dir.y * (best + 0.5);
 }
 
-export function rectsOverlap(a, b) {
-  return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+/** Placement order rank: a spectator's bottom seat, then the hero's neighbours, then outward (rel 1, n-1, 2, ...). */
+function crowdRank(rel, n) {
+  if (rel === 0) return 0;
+  const d = Math.min(rel, n - rel);
+  return d * 2 - (rel <= n - rel ? 1 : 0);
 }
 
-function overlapArea(a, b) {
-  const w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), h = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
-  return w > 0 && h > 0 ? w * h : 0;
+/**
+ * Place a group of elements of one kind (every seat's face-down cards, or every seat's tabled cards) one at a
+ * time, each one an obstacle for the next. placeOne(S, placedRects) returns { res: solvePlacement result, apply }.
+ * If some element had to violate a constraint, the group is placed again with the offenders first and the better
+ * pass is kept (lexicographically smaller list of violation masks, worst first). Nothing is moved after apply().
+ */
+function placeGroup(order, placeOne, log = null, tag = '') {
+  const run = (ord) => {
+    const placed = [];
+    const out = [];
+    for (const S of ord) { const r = placeOne(S, placed); r.seat = S.seat; placed.push(r.res.rect); out.push(r); }
+    return out;
+  };
+  const score = (rs) => rs.map((r) => r.res.mask).sort((a, b) => b - a);
+  const better = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i]; return false; };
+  let best = run(order);
+  const fails = order.filter((S, i) => best[i].res.mask);
+  if (fails.length) {
+    const again = run(fails.concat(order.filter((S) => !fails.includes(S))));
+    if (better(score(again), score(best))) best = again;
+  }
+  for (const r of best) r.apply();
+  if (log) best.forEach((r, i) => { if (r.res.mask) log.push(tag + (r.seat ?? i) + ':' + r.res.mask); });
+  return best.reduce((a, r) => a + severity(r.res.mask, r.res.K || 7), 0); // weighted fallbacks
 }
 
-/** Bounding rect of the hero's two cards (see cardSlots) around centre (x, y) at card width w. */
-export function heroCardsRect(x, y, w) {
-  return { x0: x - w * 0.36 - w * 0.58, x1: x + w * 0.36 + w * 0.58, y0: y - w * CARD_H * 0.55, y1: y + w * CARD_H * 0.55 };
+/**
+ * The candidate grid for a seat at scale k: cards may shrink back toward (never below 80 % of) their size on a
+ * full table, so a grown seat can trade some of its growth for a spot near its owner.
+ */
+const gridCache = new Map();
+function gridFor(G, k, base = 0.8, cheapGrowth = true) {
+  const kk = Math.max(1, Math.round(k * 20) / 20);
+  const minF = Math.min(base, 0.8 / kk) - 1e-9;
+  const key = G.id + ':' + kk + ':' + base + ':' + cheapGrowth;
+  let g = gridCache.get(key);
+  if (!g) {
+    // giving back occupancy growth is cheap (a third of the usual price); shrinking below the full-table size
+    // costs the full price, so a grown seat keeps its cards near its owner rather than sending them along the rail
+    // (the hero's own cards pay the full price: the owner wants them to grow)
+    const fBase = cheapGrowth ? 1 / kk : 1;
+    g = G.list.filter((c) => c.f >= minF).map((c) => {
+      const given = Math.max(0, Math.min(1 - c.f, 1 - fBase)), below = Math.max(0, Math.min(1 - c.f, fBase - c.f));
+      return { ...c, cost: c.move + (given / 3 + below) * c.wF };
+    });
+    g.sort((a, b) => a.cost - b.cost || Math.abs(a.s) - Math.abs(b.s) || a.d - b.d);
+    gridCache.set(key, g);
+  }
+  return g;
 }
 
-/** Keep-out rects the hero's cards must avoid: the other seats' plates plus the floater band above them. */
-export function heroCardKeepOuts(seats, u) {
-  const out = [];
-  for (const S of seats) {
-    if (S.hero) {
-      // the hero's own head (the cards are drawn above the figures)
-      out.push({ x0: S.head.x - 0.65 * S.b, x1: S.head.x + 0.65 * S.b, y0: S.head.y - 0.65 * S.b, y1: S.head.y + 0.65 * S.b });
-      continue;
+/**
+ * A seat's bet spot: the chip pile (up to ~2.4 chip radii tall) and a nominal amount label ("12.5K") beside it on
+ * the side placeBetLabels tries first (toward the table's centre line).
+ */
+function betZone(L, S, b = S.bet, side = 0, lf = 1) {
+  // label: the widest compact amount ("12.5K", "1.25M": 5 characters) at the bet font, beside the pile (side
+  // 0 = toward the table's centre line, 1 = the other side; placeBetLabels' first two spots) or under it (2);
+  // 1 px of margin all round (the labels keep 1 px off the cards)
+  const r = L.chipR, lw = 4.2 * L.font.small * lf, lh = (1.45 * L.font.small + 3) * lf;
+  let dir = betDir(L, S, b);
+  if (side === 2 || side === 3) {
+    // under the chips (2) or over them (3)
+    const hw = Math.max(r * 1.5, lw / 2);
+    if (side === 3) return { x0: b.x - hw - 1, x1: b.x + hw + 1, y0: b.y - r * 2.4 - lh - 2, y1: b.y + L.chipRy + 2 };
+    return { x0: b.x - hw - 1, x1: b.x + hw + 1, y0: b.y - r * 2.4 - 1, y1: b.y + L.chipRy + 2 + lh + 1 };
+  }
+  if (side === 1) dir = -dir;
+  return { x0: b.x - r * 1.5 - (dir < 0 ? lw : 0) - 1, x1: b.x + r * 1.5 + (dir > 0 ? lw : 0) + 1, y0: b.y - r * 2.4 - 1, y1: Math.max(b.y + L.chipRy + 2, b.y + L.chipRy * 0.4 + lh / 2) + 1 };
+}
+
+/** The side of the bet pile its label tries first: toward the table's centre line (the hero's: left). */
+function betDir(L, S, b = S.bet) {
+  return S.hero ? -1 : S.view === 'side' ? (b.x <= L.cx ? 1 : -1) : (b.x < L.cx ? -1 : 1);
+}
+
+/** A point in seat S's frame: p0 moved c.d u inward (toward the felt centre) and c.s u along the rail. */
+function frameAt(S, p0, c, u) {
+  return { x: p0.x + (-S.nx * c.d + S.tx * c.s) * u, y: p0.y + (-S.ny * c.d + S.ty * c.s) * u };
+}
+
+/**
+ * Name plates of the occupied seats (layer 4, drawn over the figures): each takes the first of its candidate spots
+ * that is inside the canvas, off every occupied head (P1) and apart from the plates placed before it (P5).
+ *   front view: above the head (nominal), else beside the head (outward, then inward);
+ *   side / back view: under the hips / the chair back (nominal), else slid sideways or down a little.
+ * Returns the number of plates that found no valid spot (they keep the nominal one).
+ */
+function placePlates(seats, isOcc, W, H, cx, dealerKeep, board, avoid = []) {
+  const occ = seats.filter((S) => isOcc(S.seat)).sort((a, b) => a.rel - b.rel);
+  const heads = occ.map((S) => S.headRect).concat([dealerKeep]);
+  const placed = [];
+  let fails = 0;
+  for (const S of occ) {
+    const P = S.plate, pw = P.w, ph = P.h, b = S.b;
+    const cands = [{ x: P.x, y: P.y }];
+    if (S.view === 'front') {
+      const out = Math.sign(S.head.x - cx) || -1;
+      for (const d of [out, -out]) for (const dy of [-0.35, 0.25]) cands.push({ x: S.head.x + d * (0.75 * b + pw / 2 + 3), y: S.head.y + dy * b });
+      // last: a name card on the felt in front of the player (no room above or beside the head at a big scale)
+      cands.push({ x: S.anchor.x, y: S.anchor.y + ph / 2 + 2 });
+    } else {
+      // slide up over the seat's own hips / legs, down, or sideways (crowded portrait sides: 10 seats on a tablet)
+      for (const dy of [-0.4, -0.8, 0.5, -1.2, 0.9]) cands.push({ x: P.x, y: P.y + dy * ph });
+      for (const d of [1, -1]) for (const dy of [0, -0.6, 0.5]) cands.push({ x: P.x + d * pw * 0.3, y: P.y + dy * ph });
     }
-    if (S.plateHidden) continue;
-    const r = plateRect(S.plate, 3);
-    r.y0 -= 1.0 * u * (S.k || 1); // action floaters ("FOLD", "RAISE TO ...") pop just above the plate
-    out.push(r);
+    let ok = null;
+    for (const c of cands) {
+      const x = clamp(c.x, pw / 2 + 2, W - pw / 2 - 2), y = clamp(c.y, ph / 2 + 2, H - ph / 2 - 2);
+      const r = { x0: x - pw / 2, x1: x + pw / 2, y0: y - ph / 2, y1: y + ph / 2 };
+      // off every head (P1), off the board (plates are drawn over the felt: P4) and apart from the other plates
+      if (heads.some((h) => rectsOverlap(r, h)) || rectsOverlap(r, board) || avoid.some((a) => rectsOverlap(r, a)) || placed.some((q) => hitPad(q, r, 3))) continue;
+      ok = { x, y, r };
+      break;
+    }
+    if (!ok) { fails++; placed.push(plateRect(P, 0)); continue; }
+    S.plate = { x: ok.x, y: ok.y, w: pw, h: ph };
+    S.label = { x: ok.x, y: ok.y - ph / 2 };
+    placed.push(ok.r);
+  }
+  return fails;
+}
+
+/** Nominal pot-label size (the widest realistic label, "Pot 999,999") and the "total 999K" line under it. */
+function nominalPotLabel(L) {
+  const f = L.font.label, s = L.font.small;
+  return { w: 7.8 * f, h: f * 1.43 + 4, tw: 6.6 * s, th: s * 1.3 + 4 };
+}
+
+/** The main pot's amount label + the "total" line, at the nominal size, on `side` of the pile (P4). */
+function potZoneRect(L, side = 'below', f = 1) {
+  const N = nominalPotLabel(L);
+  const spots = potSpots(L, 1);
+  let r = null;
+  for (const R of potLabelRects(L, spots, [{ w: N.w * f, h: N.h * f }], { w: N.tw * f, h: N.th * f }, side)) r = r ? unionRect(r, R) : R;
+  return r;
+}
+
+/**
+ * Pot amount labels (layer 5) for pot piles at `spots`, on `side` of each pile (L.potLabelSide: 'below' normally;
+ * 'above' / 'right' / 'left' when the hero's cards need the space below the pot). With `total` ({w, h}) a compact
+ * "total 1,720" line goes under the lowest label (over the highest one for 'above'). Returns the rects in order
+ * (labels, then the total line). Pure: the renderer draws exactly these rects.
+ */
+export function potLabelRects(L, spots, sizes, total = null, side = L.potLabelSide || 'below') {
+  const out = [];
+  let ext = null; // the label the total line attaches to
+  const below = side === 'below' || side === 'belowL' || side === 'belowR';
+  const vertical = below || side === 'above';
+  spots.forEach((p, i) => {
+    const s = sizes[i] || sizes[0];
+    let x = p.x, y;
+    if (side === 'above') y = p.y - L.chipR * 2.2 - s.h / 2;
+    else if (!vertical) { x = p.x + (side === 'right' ? 1 : -1) * (L.chipR * 2.6 + s.w / 2); y = p.y - L.chipRy; }
+    else {
+      y = p.y + L.chipRy + L.chipTh + L.font.label * 0.95;
+      if (side === 'belowL') x = p.x - s.w / 2 + L.chipR; else if (side === 'belowR') x = p.x + s.w / 2 - L.chipR;
+    }
+    x = clamp(x, s.w / 2 + 2, L.W - s.w / 2 - 2);
+    out.push(boxAt(x, y, s.w, s.h));
+    if (!ext || (side === 'above' ? y < ext.y : y > ext.y) || (y === ext.y && i === 0)) ext = { x: spots.length > 1 && !L.potSide && vertical ? L.pot.x : x, y, h: s.h };
+  });
+  if (total && ext) {
+    const off = (ext.h + total.h) / 2; // touching the label (it used to tuck 1 px under it)
+    const y = side === 'above' ? ext.y - off : ext.y + off;
+    out.push(boxAt(clamp(ext.x, total.w / 2 + 2, L.W - total.w / 2 - 2), y, total.w, total.h));
   }
   return out;
-}
-
-function fitHeroCards(L, Hs, seats, u) {
-  const keep = heroCardKeepOuts(seats, u);
-  const cost0 = (x, y, w) => keep.reduce((a, r) => a + overlapArea(heroCardsRect(x, y, w), r), 0);
-  if (cost0(Hs.cards.x, Hs.cards.y, Hs.heroW) === 0) return;
-  let best = null;
-  for (const f of [1, 0.95, 0.9, 0.85, 0.8]) {
-    for (const dy of [0, -0.25, -0.5, -0.75, -1]) {
-      for (const dx of [0, -0.3, 0.3, -0.6, 0.6, -0.9]) {
-        const x = Hs.cards.x + dx * u, y = Hs.cards.y + dy * u, w = Hs.heroW * f;
-        const c = cost0(x, y, w);
-        const pen = Math.abs(dx) + Math.abs(dy) + (1 - f) * 8;
-        if (!best || c < best.c - 1e-6 || (Math.abs(c - best.c) < 1e-6 && pen < best.pen)) best = { c, pen, x, y, w };
-      }
-    }
-    if (best && best.c === 0) break;
-  }
-  Hs.cards = { x: best.x, y: best.y };
-  Hs.heroW = best.w;
 }
 
 /**
@@ -506,9 +993,11 @@ export function occupancyScale(occupied) {
 export function potSpots(L, k, minSpacing = 0) {
   const out = [];
   if (k <= 0) return out;
+  // 2-4 pots: the spots computeLayout placed clear of every card, head, plate and bet (step 5b)
+  if (L.potSpotsFor && L.potSpotsFor[k]) return L.potSpotsFor[k].map((p) => ({ x: p.x, y: p.y }));
   const sp = Math.max(L.potSpacing, minSpacing);
   if (L.potSide) {
-    const rowH = 2.5 * L.u;
+    const rowH = 2.5 * L.u * (L.scale || 1); // labels and chips grow with the occupancy scale: so do the rows
     for (let i = 0; i < k; i++) {
       const base = i % 2 === 0 ? L.pot : L.potAlt;
       const row = Math.floor(i / 2);
@@ -523,7 +1012,7 @@ export function potSpots(L, k, minSpacing = 0) {
     const r = Math.floor(i / perRow);
     const inRow = Math.min(perRow, k - r * perRow);
     const c = i - r * perRow;
-    out.push({ x: L.pot.x + (c - (inRow - 1) / 2) * sp, y: L.pot.y + r * (L.portrait ? 2.15 : 2.4) * L.u });
+    out.push({ x: L.pot.x + (c - (inRow - 1) / 2) * sp, y: L.pot.y + r * (L.portrait ? 2.15 : 2.4) * L.u * (L.scale || 1) });
   }
   return out;
 }
@@ -532,19 +1021,394 @@ export function potSpots(L, k, minSpacing = 0) {
 export function cardSlots(L, s, revealed) {
   const S = L.seats[s];
   if (!S) return null;
-  if (S.hero) {
-    const w = S.heroW || L.heroW;
-    return [
-      { x: S.cards.x - w * 0.36, y: S.cards.y + w * 0.04, rot: -0.12, w },
-      { x: S.cards.x + w * 0.36, y: S.cards.y - w * 0.02, rot: 0.1, w },
-    ];
-  }
+  if (S.hero) return heroSlots(S.cards, S.heroW || L.heroW);
   const w = revealed ? (S.revealW || L.revealW) : (S.smallW || L.smallW);
-  const spread = revealed ? w * 0.54 : w * 0.3;
-  const c = Math.cos(S.cardRot), sn = Math.sin(S.cardRot);
-  const at = revealed ? S.revealAt : S.cards;
-  return [
-    { x: at.x - c * spread, y: at.y - sn * spread, rot: S.cardRot - (revealed ? 0.05 : 0.12), w },
-    { x: at.x + c * spread, y: at.y + sn * spread, rot: S.cardRot + (revealed ? 0.05 : 0.12), w },
+  return fanSlots(revealed ? S.revealAt : S.cards, w, S.cardRot, revealed);
+}
+
+/** Keep-out rects the hero's cards must avoid: the other seats' plates plus the floater band above them. */
+export function heroCardKeepOuts(seats, u) {
+  const out = [];
+  for (const S of seats) {
+    if (S.hero) { out.push(S.headRect); continue; }
+    if (S.plateHidden) continue;
+    const r = plateRect(S.plate, 3);
+    r.y0 -= 1.0 * u * (S.k || 1); // action floaters ("FOLD", "RAISE TO ...") pop just above the plate
+    out.push(r);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Final invariant pass (also used by the tests)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Check the layout's own model of every invariant that does not depend on what is currently drawn. Returns a list
+ * of human-readable violations (empty = all invariants hold).
+ */
+export function layoutViolations(L) {
+  const out = [];
+  const occ = L.seats.filter((S) => L.occupied.includes(S.seat));
+  const cards = [];
+  for (const S of occ) {
+    if (S.hero) { if (L.heroCardsRect) cards.push({ S, kind: 'hero', R: L.heroCardsRect }); continue; }
+    cards.push({ S, kind: 'down', R: S.cardsRect }, { S, kind: 'tabled', R: S.revealRect });
+  }
+  for (const c of cards) {
+    if (!c.R) continue;
+    for (const h of L.headRects) if (rectsOverlap(c.R, h)) { out.push(`P1 seat ${c.S.seat} ${c.kind} cards on a head`); break; }
+  }
+  for (const S of occ) for (const h of L.headRects) if (rectsOverlap(plateRect(S.plate, 0), h)) { out.push(`P1 plate ${S.seat} on a head`); break; }
+  for (const S of occ) if (rectsOverlap(plateRect(S.plate, 0), L.boardRect)) out.push(`P4 plate ${S.seat} on the board`);
+  for (let i = 0; i < occ.length; i++) for (let j = i + 1; j < occ.length; j++) if (rectsOverlap(plateRect(occ[i].plate, 1), plateRect(occ[j].plate, 1))) out.push(`P5 plates ${occ[i].seat} and ${occ[j].seat} overlap`);
+  const tabled = cards.filter((c) => c.kind === 'tabled');
+  if (L.heroCardsRect) for (const t of tabled) if (rectsOverlap(t.R, L.heroCardsRect)) out.push(`P2 seat ${t.S.seat} tabled cards on the hero's cards`);
+  for (let i = 0; i < tabled.length; i++) for (let j = i + 1; j < tabled.length; j++) if (rectsOverlap(tabled[i].R, tabled[j].R)) out.push(`P3 seats ${tabled[i].S.seat} and ${tabled[j].S.seat} tabled cards overlap`);
+  for (const c of cards) if (c.R && (rectsOverlap(c.R, L.boardRect) || rectsOverlap(c.R, L.potZone))) out.push(`P4 seat ${c.S.seat} ${c.kind} cards on the board / pot`);
+  for (const c of cards) if (c.R && !inCanvas(c.R, L.W, L.H, 0)) out.push(`P7 seat ${c.S.seat} ${c.kind} cards off the canvas`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Draw-time placements (sizes known only when drawn). All pure; the renderer passes what is on the table now.
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * The cards on the table now, as obstacle rects for the draw-time placements (the layout's final card rects, so
+ * labels do not jump while cards fly). states: [{ seat, cards: 'none' | 'down' | 'shown' }] (the hero's seat:
+ * any state but 'none' means the hero's cards are out).
+ * Returns { shown: [{seat, R}], down: [{seat, R}], hero: R | null, all: [R] }.
+ */
+export function tableCards(L, states) {
+  const out = { shown: [], down: [], hero: null, all: [] };
+  for (const st of states) {
+    const S = L.seats[st.seat];
+    if (!S || !st.cards || st.cards === 'none') continue;
+    if (S.hero) { if (L.heroCardsRect) { out.hero = L.heroCardsRect; out.all.push(out.hero); } continue; }
+    const R = st.cards === 'shown' ? S.revealRect : S.cardsRect;
+    if (!R) continue;
+    (st.cards === 'shown' ? out.shown : out.down).push({ seat: st.seat, R });
+    out.all.push(R);
+  }
+  return out;
+}
+
+/** Occupied seats' plate rects (layer 4). */
+function occPlates(L, pad = 1) {
+  return L.seats.filter((S) => L.occupied.includes(S.seat)).map((S) => ({ seat: S.seat, R: plateRect(S.plate, pad) }));
+}
+
+const anyHit = (list, r, pad = 0) => { for (const q of list) if (q && hitPad(q, r, pad)) return true; return false; };
+
+// ring of candidate offsets around an anchor box: [dirX, dirY] in {-1, 0, 1}, preferred directions first
+const RING = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+
+/**
+ * Candidates for a w x h box beside the anchor rect A: on each side of A (in the order of `dirs`), slid along
+ * that side, at increasing gaps, at decreasing scales. Each candidate {x, y, f, cost}.
+ */
+function besideCands(A, w, h, dirs, u, { steps = [0, 0.5, 1, 1.6, 2.4, 3.4, 4.6, 6], fs = [1, 0.9, 0.82, 0.75], g = 2 } = {}) {
+  const out = [];
+  const acx = (A.x0 + A.x1) / 2, acy = (A.y0 + A.y1) / 2;
+  dirs.forEach(([dx, dy], di) => {
+    for (const st of steps) {
+      for (const f of fs) {
+        const ww = w * f, hh = h * f;
+        const slides = dx === 0 ? [0, -0.25, 0.25, -0.5, 0.5, -0.8, 0.8, -1.1, 1.1] : dy === 0 ? [0, -0.5, 0.5, -1, 1, -1.6, 1.6] : [0];
+        slides.forEach((sl, si) => {
+          let x = acx, y = acy;
+          if (dx < 0) x = A.x0 - g - ww / 2 - st * u; else if (dx > 0) x = A.x1 + g + ww / 2 + st * u;
+          if (dy < 0) y = A.y0 - g - hh / 2 - st * u; else if (dy > 0) y = A.y1 + g + hh / 2 + st * u;
+          if (dx === 0) x += sl * ww; else if (dy === 0) y += sl * hh;
+          out.push({ x, y, f, cost: di * 0.6 + st + si * 0.25 + (1 - f) * 10 });
+        });
+      }
+    }
+  });
+  out.sort((a, b) => a.cost - b.cost);
+  return out;
+}
+
+/**
+ * Hand-name pills (layer 8, P5): never over a head, the hero's cards, any shown cards, the board, a pot label,
+ * a name plate or another pill; inside the canvas; beside the seat's own cards (above them for the hero and the
+ * players in front of / beside the table, below for the players behind it), shrinking to 82 % if needed.
+ *   reqs: [{ seat, w, h, alt?: {w, h} }] in draw order (the pill sprite size at scale 1; alt = the abbreviated text);
+ *   vis:  { shown: [{seat, R}] tabled card rects on the table now, down: [{seat, R}] face-down rects,
+ *           hero: rect|null the hero's cards if dealt, potLabels: [R], betLabels: [R], board: bool }
+ * Returns [{ seat, x, y, scale, R }].
+ */
+export function placeHandPills(L, reqs, vis = {}) {
+  const u = L.u;
+  const placed = [];
+  const out = [];
+  const shown = (vis.shown || []).map((c) => c.R);
+  const down = (vis.down || []).map((c) => c.R);
+  const heroR = vis.hero ? [vis.hero] : [];
+  const plates = occPlates(L, 1).map((p) => p.R);
+  const centre = [vis.board === false ? null : L.boardRect, ...(vis.potLabels || [])].filter(Boolean);
+  for (const q of reqs) {
+    const S = L.seats[q.seat];
+    if (!S) continue;
+    const own = S.hero ? (vis.hero || L.heroCardsRect) : ((vis.shown || []).find((c) => c.seat === q.seat) || {}).R || S.revealRect;
+    if (!own) continue;
+    const pref = S.hero || S.view !== 'front' ? [[0, -1], [0, 1]] : [[0, 1], [0, -1]];
+    const toward = (S.hero ? -1 : -Math.sign(S.nx) || 1);
+    const dirs = pref.concat([[toward, 0], [-toward, 0]], RING.filter(([a, b]) => a !== 0 && b !== 0));
+    const cons = [
+      (r) => anyHit(L.headRects, r),            // P1 heads
+      (r) => anyHit(heroR, r, 1),               // P2 the hero's cards
+      (r) => anyHit(shown, r, 1),               // P3 shown cards (incl. this seat's own)
+      (r) => anyHit(centre, r, 1),              // P4 board, pot labels
+      (r) => anyHit(plates, r) || anyHit(placed, r, 1), // P5 plates, other pills
+      (r) => anyHit(down, r) || anyHit(vis.betLabels || [], r), // P6 face-down cards, bet labels
+      (r) => !inCanvas(r, L.W, L.H, 2),         // P7
+    ];
+    // every candidate is slid inside the canvas (a pill near the edge moves in rather than out); the full text
+    // first (down to 82 %), then the abbreviated text ("Pair 7s, A") if the full one cannot go anywhere clean
+    const solve = (w, h) => solvePlacement(besideCands(own, w, h, dirs, u), (c) => clampBox(L, c.x, c.y, w * c.f, h * c.f, 3), cons);
+    let res = solve(q.w, q.h), alt = false;
+    if (res.mask && q.alt) {
+      const r2 = solve(q.alt.w, q.alt.h);
+      if (r2.mask < res.mask) { res = r2; alt = true; }
+    }
+    const c = res.cand, R = res.rect;
+    placed.push(R);
+    out.push({ seat: q.seat, x: (R.x0 + R.x1) / 2, y: (R.y0 + R.y1) / 2, scale: c.f, alt, R, mask: res.mask });
+  }
+  return out;
+}
+
+/** A w x h box centred at (x, y), slid inside the canvas with margin m. */
+function clampBox(L, x, y, w, h, m = 2) {
+  return boxAt(clamp(x, w / 2 + m, L.W - w / 2 - m), clamp(y, h / 2 + m, L.H - h / 2 - m), w, h);
+}
+
+/**
+ * Bet amount labels (layer 5, P6): beside the bet pile (toward the table's centre line first, then the other
+ * side, below, above, then further out), never under any card (drawn later), never over a head, a plate, the
+ * board, a pot label or another bet label; inside the canvas.
+ *   reqs: [{ seat, w, h, ext: {l, r, t} }] (the pile's extent left / right / up from the bet spot; optional)
+ *   vis:  { cards: [R] every card rect on the table now, potLabels: [R] }
+ * Returns [{ seat, x, y, R }].
+ */
+export function placeBetLabels(L, reqs, vis = {}) {
+  const u = L.u;
+  const out = [];
+  const placed = [];
+  const cards = vis.cards || [];
+  const pots = vis.potLabels || [];
+  const plates = occPlates(L, 1).map((p) => p.R);
+  for (const q of reqs) {
+    const S = L.seats[q.seat];
+    if (!S) continue;
+    const e = q.ext || { l: L.chipR, r: L.chipR, t: L.chipR };
+    const bx = S.bet.x, by = S.bet.y;
+    const dir = betDir(L, S);
+    const mid = by + L.chipRy * 0.4;
+    const cands = [];
+    // the side and size the layout reserved for this label first (S.betSide: 0 toward the centre line, 1 the
+    // other side, 2 under the chips, 3 over them; S.betScale: 1 or 0.8 on crowded small tables)
+    const pc = [[0, 0.5, 1, 1.5], [0.5, 0, 1, 1.5], [1, 1.5, 0, 2], [1, 1.5, 2, 0]][S.betSide || 0];
+    for (const f of [1, 0.8]) {
+      const w = q.w * f, h = q.h * f, fc = (S.betScale || 1) === f ? 0 : 1.2;
+      const sideX = (d) => bx + d * ((d > 0 ? e.r : e.l) + w / 2 - 1);
+      const yBelow = by + L.chipRy + h / 2 + 1, yAbove = by - e.t - h / 2 - 1;
+      const add = (x, y, cost) => cands.push({ x, y, f, cost: cost + fc });
+      [0, 0.4, 0.9, 1.5, 2.2, 3].forEach((st, si) => {
+        const o = st * u;
+        add(sideX(dir) + dir * o, mid, si + pc[0]);
+        add(sideX(-dir) - dir * o, mid, si + pc[1]);
+        add(bx, yBelow + o, si + pc[2]);
+        add(bx, yAbove - o, si + pc[3]);
+        for (const dy of [-1, 1]) { add(sideX(dir) + dir * o, mid + dy * h, si + 2); add(sideX(-dir) - dir * o, mid + dy * h, si + 2.5); }
+        for (const dx of [-0.5, 0.5]) { add(bx + dx * w, yBelow + o, si + 3); add(bx + dx * w, yAbove - o, si + 3.5); }
+      });
+    }
+    cands.sort((a, b) => a.cost - b.cost);
+    const res = solvePlacement(cands, (c) => clampBox(L, c.x, c.y, q.w * c.f, q.h * c.f, 2), [
+      (r) => anyHit(L.headRects, r),                 // P1
+      (r) => anyHit(cards, r, 1),                    // P2/P3/P6: under no card (hero, shown or face-down)
+      (r) => anyHit(pots, r, 1) || anyHit([L.boardRect], r), // P4
+      (r) => anyHit(plates, r) || anyHit(placed, r, 1), // P5
+      (r) => !inCanvas(r, L.W, L.H, 2),              // P7
+    ]);
+    const R = res.rect;
+    placed.push(R);
+    out.push({ seat: q.seat, x: (R.x0 + R.x1) / 2, y: (R.y0 + R.y1) / 2, scale: res.cand.f, R, mask: res.mask });
+  }
+  return out;
+}
+
+const POT_SIDES = ['below', 'belowL', 'belowR', 'above', 'right', 'left'];
+
+/**
+ * Pot labels (layer 5): on the layout's side of each pot pile (L.potLabelSide, chosen with the hero's cards);
+ * if a card, a head, the board or another pot label is there (3+ pots), on another side of the pile, then a
+ * little further out. The "total" line goes next to the lowest label (the highest for 'above'), else beside it.
+ *   spots: pile positions; sizes: [{w, h}] per label; total: {w, h} | null; vis: { cards: [R] }
+ * Returns { labels: [{x, y, R}], total: {x, y, R} | null }.
+ */
+export function placePotLabels(L, spots, sizes, total, vis = {}) {
+  const side0 = L.potLabelSide || 'below';
+  const cards = vis.cards || [];
+  const labels = [];
+  const taken = [];
+  const plates = occPlates(L, 0).map((p) => p.R);
+  const cons = (extra) => [
+    (r) => anyHit(L.headRects, r),
+    (r) => anyHit(cards, r, 1),
+    (r) => anyHit(taken, r, 0) || anyHit([L.boardRect], r) || anyHit(extra, r, 1), // touching is fine (the "total" line sits right under its label)
+    (r) => anyHit(plates, r),
+    (r) => !inCanvas(r, L.W, L.H, 2),
   ];
+  spots.forEach((p, i) => {
+    const s = sizes[i] || sizes[0];
+    const cands = [];
+    for (const f of [1, 0.85, 0.72]) {
+      const fs = { w: s.w * f, h: s.h * f }, fc = (1 - f) * 20;
+      [side0, ...POT_SIDES.filter((x) => x !== side0)].forEach((side, si) => {
+        const R = potLabelRects(L, [p], [fs], null, side)[0];
+        for (const [k, d] of [[0, 0], [1, 0.6], [2, 1.2], [3, 2]]) {
+          const dy = side === 'above' ? -d : side === 'right' || side === 'left' ? 0 : d;
+          const dx = side === 'right' ? d : side === 'left' ? -d : 0;
+          cands.push({ x: (R.x0 + R.x1) / 2 + dx * L.u, y: (R.y0 + R.y1) / 2 + dy * L.u, f, cost: si + k * 1.5 + fc });
+        }
+      });
+      // further around the pile
+      for (const r of [2.6, 3.6, 4.8, 6.2, 7.6]) for (const [dx, dy] of RING.concat([[0.5, -1], [-0.5, -1], [0.5, 1], [-0.5, 1], [1, -0.5], [-1, -0.5], [1, 0.5], [-1, 0.5]])) cands.push({ x: p.x + dx * (r * L.u + fs.w * 0.3), y: p.y + dy * r * L.u, f, cost: 8 + r + fc });
+    }
+    cands.sort((a, b) => a.cost - b.cost);
+    const res = solvePlacement(cands, (c) => clampBox(L, c.x, c.y, s.w * c.f, s.h * c.f, 2), cons([]));
+    taken.push(res.rect);
+    labels.push({ x: (res.rect.x0 + res.rect.x1) / 2, y: (res.rect.y0 + res.rect.y1) / 2, scale: res.cand.f, R: res.rect, mask: res.mask });
+  });
+  let tot = null;
+  if (total && labels.length) {
+    // next to the lowest label (the highest one for 'above'), which may have moved
+    const ext = labels.reduce((a, l) => (side0 === 'above' ? l.y < a.y : l.y > a.y) ? l : a, labels[0]);
+    const lh = ext.R.y1 - ext.R.y0, off = (lh + total.h) / 2;
+    const x = spots.length > 1 && !L.potSide && (side0 !== 'right' && side0 !== 'left') ? L.pot.x : ext.x;
+    const cands = [
+      { x, y: side0 === 'above' ? ext.y - off : ext.y + off, f: 1, cost: 0 },
+      { x, y: side0 === 'above' ? ext.y + off : ext.y - off, f: 1, cost: 1 },
+      { x: ext.R.x1 + 2 + total.w / 2, y: ext.y, f: 1, cost: 2 },
+      { x: ext.R.x0 - 2 - total.w / 2, y: ext.y, f: 1, cost: 2.5 },
+      { x, y: (side0 === 'above' ? ext.y - off : ext.y + off) + 0.6 * L.u, f: 1, cost: 3 },
+    ];
+    for (const f of [1, 0.85]) for (const r of [1.6, 2.6, 3.6]) for (const [dx, dy] of RING) cands.push({ x: ext.x + dx * (r * L.u + total.w * 0.4), y: ext.y + dy * r * L.u, f, cost: 5 + r + (1 - f) * 20 });
+    cands.sort((a, b) => a.cost - b.cost);
+    const res = solvePlacement(cands, (c) => clampBox(L, c.x, c.y, total.w * c.f, total.h * c.f, 2), cons([]));
+    tot = { x: (res.rect.x0 + res.rect.x1) / 2, y: (res.rect.y0 + res.rect.y1) / 2, scale: res.cand.f, R: res.rect, mask: res.mask };
+  }
+  return { labels, total: tot };
+}
+
+/**
+ * Action floater ("FOLD", "RAISE TO 1,200", layer 9) for seat s: a w x h pill that rises by `rise` px. Above the
+ * seat's plate (behind-the-table players: their plate is above the head), above the head for players seen from
+ * behind, otherwise below / beside the plate; never over a head, the hero's cards (their zone, dealt or not) or
+ * another plate. Returns {x, y} (the centre at the start of the rise) and R (the rect swept by the rise).
+ */
+export function placeFloater(L, s, w, h, rise = 0) {
+  const S = L.seats[s];
+  if (!S) return null;
+  const P = S.plate, u = L.u;
+  const heroR = L.heroCardsRect ? [L.heroCardsRect] : [];
+  const plates = occPlates(L, 1).map((p) => p.R);
+  const cands = [];
+  const HR = S.headRect, hy = (HR.y0 + HR.y1) / 2, uk = u * (S.k || 1);
+  for (const f of [1, 0.85]) {
+    const ww = w * f, hh = h * f, fc = (1 - f) * 12;
+    const add = (x, y, cost) => cands.push({ x, y, f, cost: cost + fc });
+    add(P.x, P.y - P.h / 2 - hh / 2 - 1, 0);
+    if (S.view === 'back') add(S.head.x, HR.y0 - hh / 2 - 1, 0.5);
+    add(P.x, P.y + P.h / 2 + hh / 2 + 1 + rise, 1);
+    for (const d of [1, -1]) {
+      add(P.x + d * (P.w / 2 + ww / 2 + 2), P.y - rise / 2, 1.5);
+      // beside the head (the hero's plate is at the bottom edge, its head and cards above it)
+      add(d > 0 ? HR.x1 + 2 + ww / 2 : HR.x0 - 2 - ww / 2, hy, 1.8);
+    }
+    if (S.hero && L.heroCardsRect) add((L.heroCardsRect.x0 + L.heroCardsRect.x1) / 2, L.heroCardsRect.y0 - hh / 2 - 2, 2);
+    for (const st of [0.6, 1.2, 2, 3]) {
+      add(P.x, P.y - P.h / 2 - hh / 2 - 1 - st * u, 2 + st);
+      for (const d of [1, -1]) {
+        add(P.x + d * (P.w / 2 + ww / 2 + 2 + st * u), P.y - rise / 2, 2.5 + st);
+        add((d > 0 ? HR.x1 + 2 + ww / 2 : HR.x0 - 2 - ww / 2) + d * st * u, hy, 2.8 + st);
+        add(S.head.x + d * st * u, HR.y0 - hh / 2 - 1 - st * u * 0.5, 3 + st);
+      }
+    }
+    // toward the felt, between the player and the table centre (crowded portrait tables)
+    for (const d of [0.5, 1.5, 2.5, 3.5, 4.5, 5.5]) {
+      for (const t of [0, -1.2, 1.2, -2.4, 2.4]) add(S.felt.x + (-S.nx * d + S.tx * t) * uk, S.felt.y + (-S.ny * d + S.ty * t) * uk, 4 + d + Math.abs(t) * 0.5);
+    }
+  }
+  cands.sort((a, b) => a.cost - b.cost);
+  const rectOf = (c) => {
+    const ww = w * c.f, hh = h * c.f;
+    const x = clamp(c.x, ww / 2 + 3, L.W - ww / 2 - 3), y = clamp(c.y, hh / 2 + rise + 3, L.H - hh / 2 - 3);
+    return { x0: x - ww / 2, x1: x + ww / 2, y0: y - hh / 2 - rise, y1: y + hh / 2 };
+  };
+  const res = solvePlacement(cands, rectOf, [
+    (r) => anyHit(L.headRects, r),
+    (r) => anyHit(heroR, r, 1),
+    (r) => anyHit(plates, r),
+    (r) => !inCanvas(r, L.W, L.H, 2),
+  ]);
+  const hh = h * res.cand.f;
+  return { x: (res.rect.x0 + res.rect.x1) / 2, y: res.rect.y1 - hh / 2, scale: res.cand.f, R: res.rect, mask: res.mask };
+}
+
+/**
+ * The ALL IN badge (layer 9) of seat s, a w x h pill: above the right end of the plate (not over the name), else
+ * above its left end, beside the plate, or below it; never over a head, the hero's cards or another plate.
+ */
+export function placeBadge(L, s, w, h) {
+  const S = L.seats[s];
+  if (!S) return null;
+  const P = S.plate;
+  const heroR = L.heroCardsRect ? [L.heroCardsRect] : [];
+  const plates = occPlates(L, 0).filter((p) => p.seat !== s).map((p) => p.R);
+  const top = P.y - P.h / 2 - h / 2 + 2, bot = P.y + P.h / 2 + h / 2 - 2;
+  const cands = [
+    { x: P.x + P.w / 2 - w / 2, y: top, cost: 0 },
+    { x: P.x - P.w / 2 + w / 2, y: top, cost: 1 },
+    { x: P.x + P.w / 2 + w / 2 - 2, y: P.y, cost: 2 },
+    { x: P.x - P.w / 2 - w / 2 + 2, y: P.y, cost: 2.5 },
+    { x: P.x + P.w / 2 - w / 2, y: bot, cost: 3 },
+    { x: P.x - P.w / 2 + w / 2, y: bot, cost: 3.5 },
+  ];
+  const res = solvePlacement(cands, (c) => boxAt(clamp(c.x, w / 2 + 1, L.W - w / 2 - 1), c.y, w, h), [
+    (r) => anyHit(L.headRects, r),
+    (r) => anyHit(heroR, r, 1),
+    (r) => anyHit(plates, r),
+    (r) => !inCanvas(r, L.W, L.H, 0),
+  ]);
+  return { x: (res.rect.x0 + res.rect.x1) / 2, y: (res.rect.y0 + res.rect.y1) / 2, R: res.rect, mask: res.mask };
+}
+
+/**
+ * The canvas banner band (level-up, break, bubble, ITM, final table, layer 9): centred over the board, as wide as
+ * min(1.7 felt radius, 86 % of the canvas) but narrowed (then moved along the felt's vertical axis) until it
+ * covers no head, no occupied plate and not the hero's cards (F-06). The text scales down to fit the band.
+ */
+function bannerBand(L) {
+  const u = L.u;
+  const h = L.font.big * 2.5;
+  const plates = occPlates(L, 1).map((p) => p.R);
+  const heroR = L.heroCardsRect ? [L.heroCardsRect] : [];
+  const w0 = Math.min(L.feltRx * 1.7, L.W * 0.86);
+  const yb = (L.boardRect.y0 + L.boardRect.y1) / 2;
+  const cands = [];
+  for (const dy of [0, -0.6, 0.6, -1.2, 1.2, -2, 2, -3, 3]) {
+    for (const f of [1, 0.9, 0.8, 0.7, 0.6, 0.5]) cands.push({ y: yb + dy * u, w: w0 * f, cost: Math.abs(dy) * 0.4 + (1 - f) * 2 });
+  }
+  cands.sort((a, b) => a.cost - b.cost);
+  const res = solvePlacement(cands, (c) => boxAt(L.cx, c.y, c.w, h), [
+    (r) => anyHit(L.headRects, r),
+    (r) => anyHit(heroR, r) || anyHit(plates, r),
+    (r) => !inCanvas(r, L.W, L.H, 0),
+  ]);
+  return { x: L.cx, y: res.cand.y, w: res.cand.w, h, R: res.rect };
 }

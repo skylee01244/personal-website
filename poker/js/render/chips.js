@@ -1,14 +1,18 @@
 // Casino chips: denominations, colour-up, realistic breakdown, visual pile scaling, and sprite rendering.
 //
-// Pure functions (no DOM): DENOMS, minDenomFor, breakdown, visualCount, visualGroups, columnize, pileLayout.
-// Sprite rendering (ChipArt) only touches the DOM when its methods are called.
+// Pure functions (no DOM): DENOMS, minDenomFor, breakdown, visualCount, visualGroups, columnize, pileLayout,
+// stackHeights, columnizeStack, pileGeometry. Sprite rendering (ChipArt) only touches the DOM when its methods are
+// called.
 //
-// Pile scaling rule (see change/0003-renderer.md):
-//   visible discs N(amount) = clamp(round(3.2 * (amount / bb) ^ 0.55), 1, 150)
+// Pile scaling rule (change/0003-renderer.md, retuned in change/0014 for F-09):
+//   visible discs N(amount) = clamp(round(2.4 * (amount / bb) ^ 0.6), 1, 150)
 //   - strictly monotonic in amount (for a fixed big blind), so more chips never look smaller;
-//   - sub-linear, so 0.25x / 0.5x / 1x / 2x / 5x of a 150 BB starting stack give 23 / 34 / 50 / 73 / 120 discs;
-//   - capped at 150 discs; the column packer then grows towers upward instead of sideways so a chip
-//     leader's pile never spreads into neighbouring seats.
+//   - sub-linear, so 0.25x / 0.5x / 1x / 2x / 3x / 5x / 10x of a 150 BB starting stack give 21 / 32 / 49 / 74 /
+//     94 / 127 / 150 discs;
+//   - a player's STACK is grown one disc at a time onto the shortest of 1-5 towers in one row (stackHeights), so
+//     its sprite never gets narrower or lower as the stack grows and every step above is visibly bigger (sprite
+//     area x1.5 / x1.3 / x1.4 / x1.2 / x1.3 from 0.25x to 5x; it used to be identical for 0.25x / 0.5x);
+//   - capped at 150 discs: a chip leader's towers grow upward, never into the neighbouring seats.
 //   The disc COLOURS come from a realistic breakdown of the amount (what a live player would hold), scaled to N.
 
 import { BLIND_LADDER, chipUnitForLevel } from '../config/structures.js';
@@ -86,7 +90,7 @@ export function visualCount(amount, bb) {
   amount = Number(amount) || 0;
   if (amount <= 0) return 0;
   const b = Number(bb) > 0 ? Number(bb) : 200;
-  return Math.max(1, Math.min(MAX_DISCS, Math.round(3.2 * Math.pow(amount / b, 0.55))));
+  return Math.max(1, Math.min(MAX_DISCS, Math.round(2.4 * Math.pow(amount / b, 0.6))));
 }
 
 /**
@@ -190,6 +194,81 @@ export function pileLayout(cols, style, rc, ry, seed = 0) {
       out.push({ x, y, v: row[i].v, n: row[i].n });
     }
   }
+  return out;
+}
+
+/**
+ * Geometry of a pile sprite without drawing it (pure; ChipArt.pile draws exactly this): the columns, their
+ * positions and the sprite's bounds. rc / ry / th = chip radius, its vertical radius and thickness.
+ * Returns { cols, pos, x0, x1, y0, y1, w, h } (bounds relative to the anchor, 3 px of padding).
+ */
+export function pileGeometry(groups, style = 'stack', rc = 6, ry = rc * 0.55, th = rc * 0.34, seed = 0) {
+  const st = PILE_STYLES[style] || PILE_STYLES.stack;
+  const total = groups.reduce((s, g) => s + g.n, 0);
+  let cols, pos;
+  if (style === 'stack') {
+    // one row of towers (stackHeights); each tower is one or more colour segments stacked on each other
+    cols = columnizeStack(groups, total);
+    const k = stackHeights(total).length, dx = rc * 2.1, w = (k - 1) * dx;
+    pos = cols.map((c) => ({ x: -w / 2 + c.col * dx, y: -c.base * th, v: c.v, n: c.n }));
+  } else {
+    cols = columnize(groups, st.maxCols, st.minPer);
+    pos = pileLayout(cols, style, rc, ry, seed);
+  }
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const p of pos) {
+    x0 = Math.min(x0, p.x - rc); x1 = Math.max(x1, p.x + rc);
+    y0 = Math.min(y0, p.y - (p.n - 1) * th - ry); y1 = Math.max(y1, p.y + th + ry);
+  }
+  const pad = 3;
+  x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
+  return { cols, pos, x0, x1, y0, y1, w: x1 - x0, h: y1 - y0 };
+}
+
+/**
+ * Tower heights of a player's stack of N discs (F-09: 0.25x and 0.5x, or 2x and 3x, of a starting stack looked the
+ * same: every colour took its own column, so any stack past ~0.75x was 8 short columns, 67 px wide).
+ * The stack is GROWN one disc at a time: the active tower count C(m) = ceil(sqrt(m) / 1.75), 1..5, never shrinks,
+ * and each disc goes onto the shortest active tower. So neither the width (towers) nor the height (the tallest
+ * tower) can ever decrease as the stack grows: the sprite is monotonic by construction. N 12 -> 2 towers of 6,
+ * 21 -> 3 x ~7, 33 -> 4 x ~9, 52 -> 5 x ~11, 82 -> ~17, 106 -> ~22, 148 -> ~30.
+ */
+const STACK_HEIGHTS = [[]];
+export function stackHeights(total) {
+  total = Math.max(0, Math.min(MAX_DISCS, Math.round(total)));
+  while (STACK_HEIGHTS.length <= total) {
+    const m = STACK_HEIGHTS.length;
+    const hts = STACK_HEIGHTS[m - 1].slice();
+    const c = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(m) / 1.75)));
+    while (hts.length < c) hts.push(0);
+    let bi = 0;
+    for (let i = 1; i < hts.length; i++) if (hts[i] < hts[bi]) bi = i;
+    hts[bi]++;
+    STACK_HEIGHTS.push(hts);
+  }
+  return STACK_HEIGHTS[total];
+}
+
+/**
+ * Colour segments of a player's stack: the towers of stackHeights() filled from the left with the most valuable
+ * chips first (a tower may end with the next colour on top, like a real stack topped with change).
+ * Returns [{ col, base, v, n }] (base = discs under the segment).
+ */
+export function columnizeStack(groups, total = groups.reduce((s, g) => s + g.n, 0)) {
+  const hts = stackHeights(total);
+  const gs = groups.filter((g) => g.n > 0).map((g) => ({ v: g.v, n: g.n }));
+  const out = [];
+  let gi = 0;
+  hts.forEach((h, col) => {
+    let base = 0;
+    while (base < h && gi < gs.length) {
+      const take = Math.min(h - base, gs[gi].n);
+      out.push({ col, base, v: gs[gi].v, n: take });
+      base += take;
+      gs[gi].n -= take;
+      if (!gs[gi].n) gi++;
+    }
+  });
   return out;
 }
 
@@ -370,18 +449,10 @@ export class ChipArt {
     for (const g of groups) key += '|' + g.v + 'x' + g.n;
     let s = this._piles.get(key);
     if (s) return s;
-    const st = PILE_STYLES[style] || PILE_STYLES.stack;
-    const cols = columnize(groups, st.maxCols, st.minPer);
-    const pos = pileLayout(cols, style, this.rc, this.ry, seed);
     const { rc, ry, th, dpr } = this;
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (const p of pos) {
-      x0 = Math.min(x0, p.x - rc); x1 = Math.max(x1, p.x + rc);
-      y0 = Math.min(y0, p.y - (p.n - 1) * th - ry); y1 = Math.max(y1, p.y + th + ry);
-    }
+    const G = pileGeometry(groups, style, rc, ry, th, seed);
+    const { pos, x0, y0, w, h } = G;
     const pad = 3;
-    x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
-    const w = x1 - x0, h = y1 - y0;
     const cv = makeCanvas(w * dpr, h * dpr);
     const c = cv.getContext('2d');
     c.scale(dpr, dpr);

@@ -236,7 +236,7 @@ export class Effects {
   floater(text, style, x, y, opts = {}) {
     // opts.below: for a seat floater, y is the plate's top edge and `below` its bottom edge; the pill sits above
     // the plate (never over the name) or, with no room above, below it
-    this.floaters.push({ text, style, x, y, below: opts.below, age: 0, life: opts.life || 1.6, rise: opts.rise != null ? opts.rise : 10, seat: opts.seat });
+    this.floaters.push({ text, style, x, y, below: opts.below, age: 0, life: opts.life || 1.6, rise: opts.rise != null ? opts.rise : 10, seat: opts.seat, scale: opts.scale || 1 });
     if (opts.seat != null) {
       // one live floater per seat: drop older ones
       for (let i = this.floaters.length - 2; i >= 0; i--) if (this.floaters[i].seat === opts.seat) this.floaters.splice(i, 1);
@@ -295,7 +295,7 @@ export class Effects {
     for (let i = this.banners.length - 1; i >= 0; i--) {
       const b = this.banners[i];
       b.age += dt;
-      if (b.age >= b.life) this.banners.splice(i, 1);
+      if (b.age >= b.life || (b.fadeAt != null && b.age - b.fadeAt >= 0.25)) this.banners.splice(i, 1);
     }
     for (let i = this.bursts.length - 1; i >= 0; i--) {
       const b = this.bursts[i];
@@ -382,7 +382,8 @@ export class Effects {
       const pop = f.age < 0.18 ? 0.6 + 0.4 * easeOutBack(f.age / 0.18) : 1;
       const a = f.age < 0.1 ? f.age / 0.1 : p > 0.75 ? (1 - p) / 0.25 : 1;
       const rise = f.rise * Math.min(1, p * 1.5);
-      const s = pills.get(f.text, f.style);
+      const s0 = pills.get(f.text, f.style), k = f.scale || 1;
+      const s = { w: s0.w * k, h: s0.h * k };
       let x = f.x, y;
       if (f.below != null) {
         y = f.y - s.h / 2 - 1 - rise;
@@ -392,18 +393,28 @@ export class Effects {
         x = Math.min(Math.max(x, s.w / 2 + pad), L.W - s.w / 2 - pad);
         y = Math.min(Math.max(y, s.h / 2 + pad), L.H - s.h / 2 - pad);
       }
-      pills.draw(ctx, f.text, f.style, x, y, pop, a);
+      pills.draw(ctx, f.text, f.style, x, y, pop * k, a);
     }
   }
 
+  /**
+   * Banners (level-up, break, bubble, ITM, final table) in the layout's banner band (L.banner, change 0014 /
+   * F-06): over the board, narrowed / moved until it covers no head, no occupied plate and not the hero's cards;
+   * the text shrinks to fit the band. dismissBanners() fades them out (the hero's turn).
+   */
   drawBanners(ctx, pills, styles, L) {
     for (const b of this.banners) {
       const p = b.age / b.life;
       const inP = Math.min(1, b.age / 0.3);
-      const a = p > 0.8 ? (1 - p) / 0.2 : inP;
-      const y = L.cy - L.bh * 0.15;
-      const w = Math.min(L.feltRx * 1.7, L.W * 0.86);
+      let a = p > 0.8 ? (1 - p) / 0.2 : inP;
+      if (b.fadeAt != null) a *= Math.max(0, 1 - (b.age - b.fadeAt) / 0.25);
+      if (a <= 0) continue;
+      const band = L.banner;
+      const y = band ? band.y : L.cy - L.bh * 0.15;
+      const w = band ? band.w : Math.min(L.feltRx * 1.7, L.W * 0.86);
       const h = L.font.big * (b.sub ? 2.5 : 1.7);
+      const tw = Math.max(pills.get(b.title, styles.bannerT).w, b.sub ? pills.get(b.sub, styles.bannerS).w : 0);
+      const fit = Math.min(1, (w * 0.94) / Math.max(1, tw));
       ctx.globalAlpha = a * 0.92;
       const g = ctx.createLinearGradient(L.cx - w / 2, 0, L.cx + w / 2, 0);
       g.addColorStop(0, 'rgba(10,12,16,0)');
@@ -416,10 +427,15 @@ export class Effects {
       ctx.fillRect(L.cx - w * 0.32, y - h / 2, w * 0.64, 1.5);
       ctx.fillRect(L.cx - w * 0.32, y + h / 2 - 1.5, w * 0.64, 1.5);
       ctx.globalAlpha = 1;
-      const sc = 0.85 + 0.15 * easeOutBack(inP);
-      pills.draw(ctx, b.title, styles.bannerT, L.cx, y - (b.sub ? L.font.big * 0.42 : 0), sc, a);
-      if (b.sub) pills.draw(ctx, b.sub, styles.bannerS, L.cx, y + L.font.big * 0.62, 1, a);
+      const sc = (0.85 + 0.15 * easeOutBack(inP)) * fit;
+      pills.draw(ctx, b.title, styles.bannerT, L.cx, y - (b.sub ? L.font.big * 0.42 * fit : 0), sc, a);
+      if (b.sub) pills.draw(ctx, b.sub, styles.bannerS, L.cx, y + L.font.big * 0.62 * fit, fit, a);
     }
+  }
+
+  /** Fade every banner out within 0.25 s (the hero must act: nothing may sit over the table, F-06). */
+  dismissBanners() {
+    for (const b of this.banners) if (b.fadeAt == null) b.fadeAt = b.age;
   }
 }
 
