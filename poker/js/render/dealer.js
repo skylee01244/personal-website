@@ -23,6 +23,8 @@ export class Dealer extends Stickman {
       this._entry = {
         anchor: L.dealer, view: 'front', facing: 0, scale: 1.04, nx: 0, ny: -1,
         rest: L.dealerRest,
+        // how deep the dealer may lean in to draw the pot (change 0016: never under a card or label)
+        leanMax: L.dealerLean ? L.dealerLean.leanMax : 1, leanDir: L.dealerLean ? L.dealerLean.leanDir : null,
       };
     }
     return this._entry;

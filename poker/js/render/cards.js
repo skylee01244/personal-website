@@ -170,12 +170,14 @@ export class CardArt {
   clear() { this._cache.clear(); }
 
   /**
-   * Sprite for a card face (card = 'As') or the back (card = null). w is the card width in CSS px.
+   * Sprite for a card face (card = 'As') or the back (card = null). w is the card width in CSS px. `frame`: an
+   * optional colour for a thin frame inside the card's outline (change 0016: a shown hand wears its owner's colour;
+   * baked into the sprite, so a framed card costs one drawImage like any other).
    * Returns {canvas, w, h, pad}: the card occupies (pad, pad, w, h) inside the sprite.
    */
-  sprite(card, w) {
+  sprite(card, w, frame = null) {
     const wq = Math.max(6, Math.round(w * 2) / 2);
-    const key = (card || 'back') + '|' + wq;
+    const key = (card || 'back') + '|' + wq + (frame ? '|' + frame : '');
     let s = this._cache.get(key);
     if (s) return s;
     const h = wq * CARD_RATIO;
@@ -198,6 +200,13 @@ export class CardArt {
     c.restore();
     if (card) paintFace(c, card, wq, h, this.fourColor ? COLORS_4 : COLORS_2);
     else paintBack(c, wq, h);
+    if (frame) {
+      const lw = Math.max(1.5, wq * 0.075);
+      roundRect(c, lw / 2, lw / 2, wq - lw, h - lw, Math.max(1, wq * 0.1 - lw / 2));
+      c.strokeStyle = frame;
+      c.lineWidth = lw;
+      c.stroke();
+    }
     s = { canvas: cv, w: wq, h, pad };
     if (this._cache.size > 300) this._cache.clear();
     this._cache.set(key, s);
@@ -206,11 +215,11 @@ export class CardArt {
 
   /**
    * Draw a card centred at (x, y) with width w, rotation rot (radians) and horizontal scale sx
-   * (flip animation: |sx| goes 1 -> 0 -> 1 while the face swaps). card = null draws the back.
+   * (flip animation: |sx| goes 1 -> 0 -> 1 while the face swaps). card = null draws the back. frame: see sprite().
    */
-  draw(ctx, card, x, y, w, rot = 0, sx = 1, alpha = 1) {
+  draw(ctx, card, x, y, w, rot = 0, sx = 1, alpha = 1, frame = null) {
     if (w <= 0 || alpha <= 0) return;
-    const s = this.sprite(card, w);
+    const s = this.sprite(card, w, frame);
     const k = w / s.w;
     const fw = (s.w + s.pad * 2) * k, fh = (s.h + s.pad * 2) * k;
     ctx.save();

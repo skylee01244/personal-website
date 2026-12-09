@@ -461,7 +461,9 @@ export class TableRenderer {
     sv.revealP = 0; sv.revealed = false; sv.handLabel = null; sv.handWin = false; sv.win = 0; sv.badgePop = 0; sv.shoving = false;
     sv.pileHide = false; sv.betHide = false; sv.pileAlpha = 1;
     for (const cv of sv.cardsV) { cv.flip = 1; cv.fly = false; cv.lift = 0; }
-    if (sv.man) { sv.man.dim = 0; sv.man.slump = 0; sv.man.cheer = 0; sv.man.hop = 0; sv.man.lean = 0; sv.man.shock = 0; sv.man.lookDown = 0; for (const h of sv.man.hand) { h.w = 0; h.lift = 0; } }
+    if (sv.man) { sv.man.dim = 0; sv.man.slump = 0; sv.man.cheer = 0; sv.man.hop = 0; sv.man.lean = 0; sv.man.shock = 0; sv.man.lookDown = 0; sv.man.awardPose = false; for (const h of sv.man.hand) { h.w = 0; h.lift = 0; } }
+    // a seated player whose bust / seat-fill walk was cut short (a new hand, a sync) sits with his plate shown
+    if (sv.occ && sv.man && !sv.man.walk) { sv.man.stand = 0; sv.plateAlpha = 1; }
   }
 
   /** Snap every display value to the model. */
@@ -617,10 +619,21 @@ export class TableRenderer {
     const st = this.styles[style] || this.styles.action;
     const pill = this.pills.get(text, st);
     const rise = this.L.u * 0.35;
-    const pos = placeFloater(this.L, s, pill.w, pill.h, rise);
+    // where it can, off the hand pills and the shown cards on the table now (the last frame's: change 0016)
+    const avoid = (this._handRects || []).concat(this._tableCards().shown.map((c) => c.R));
+    const pos = placeFloater(this.L, s, pill.w, pill.h, rise, avoid);
     if (!pos) return;
-    this.fx.floater(text, st, pos.x, pos.y, { seat: s, life, rise, scale: pos.scale });
+    this.fx.floater(text, st, pos.x, pos.y, { seat: s, life, rise, scale: pos.scale, R: pos.R });
     this._wake();
+  }
+
+  /**
+   * Seat s is about to lean in deep (change 0016): other seats' floaters in its lean lane fade out first (the
+   * cards, labels, pills and plates never are in it: layout.placeLeans).
+   */
+  _clearLane(s) {
+    const S = this.L && this.L.seats[s];
+    if (S && S.leanRects) this.fx.dismissFloatersIn(S.leanRects, s);
   }
 
   // =============================================================================================
@@ -939,6 +952,7 @@ export class TableRenderer {
     const toBet = o.toBet != null ? o.toBet : sv.dBet + amount;
     const q = o.quick ? 0.6 : 1;
     if (!man || amount <= 0) { if (dest === 'bet') sv.dBet = toBet; return; }
+    this._clearLane(s);
     const from = { x: S.stack.x, y: S.stack.y + L.chipRy * 0.6 };
     const to = dest === 'pot' ? this._potTarget() : { x: S.bet.x, y: S.bet.y };
     const i = this._handNear(s, from);
@@ -1041,6 +1055,7 @@ export class TableRenderer {
   async _countAnim(s, amount, to, g) {
     const L = this.L, S = L.seats[s], sv = this.seats[s], man = sv.man;
     if (!man || amount <= 0) { sv.dBet = to; return; }
+    this._clearLane(s);
     const startBet = sv.dBet;
     const from = { x: S.stack.x, y: S.stack.y };
     const i = this._handNear(s, from);
@@ -1085,6 +1100,7 @@ export class TableRenderer {
   async _splashAnim(s, amount, to, g) {
     const L = this.L, S = L.seats[s], sv = this.seats[s], man = sv.man;
     if (!man || amount <= 0) { sv.dBet = to; return; }
+    this._clearLane(s);
     const startBet = sv.dBet;
     const from = { x: S.stack.x, y: S.stack.y };
     const i = this._handNear(s, from);
@@ -1141,6 +1157,7 @@ export class TableRenderer {
     const before = sv.dStack;
     if (!man) { sv.dBet = to; this._allInMoment(s, true); return; }
     sv.shoving = true;
+    this._clearLane(s);
     const pileAmt = Math.max(before, amount);
     const groups = visualGroups(pileAmt, this.bb, this.minD);
     const cols = this._columnsFor(groups, 'stack', s);
@@ -1467,6 +1484,10 @@ export class TableRenderer {
       const t1 = S.view === 'side' ? { x: r.x, y: r.y - side } : { x: r.x - side, y: r.y };
       const t2 = S.view === 'side' ? { x: r.x, y: r.y + side } : { x: r.x + side, y: r.y };
       const [q0, q1] = (S.view === 'side' ? t1.y <= t2.y : t1.x <= t2.x) ? [t1, t2] : [t2, t1];
+      // the winner leans in along the seat's award lane (clear of the shown cards, change 0016); other seats'
+      // floaters in that lane fade first
+      man.awardPose = true;
+      this._clearLane(w.seat);
       await Promise.all([
         this._moveHand(man, 0, q0.x, q0.y, 380, Ease.outQuad),
         this._moveHand(man, 1, q1.x, q1.y, 380, Ease.outQuad),
@@ -1513,6 +1534,7 @@ export class TableRenderer {
       this._tw(600, (k) => { man.cheer = bump(k); man.hop = Math.abs(Math.sin(k * Math.PI * 2)) * (1 - k); }, Ease.linear)
         .then(() => { man.cheer = 0; man.hop = 0; });
       await Promise.all([this._releaseHand(man, 0, 180), this._releaseHand(man, 1, 180), this._tween(man, 'lean', 0, 220)]);
+      man.awardPose = false; // sat back: the betting lane again (change 0016)
     }));
     for (const f of flies) this._removeFly(f);
     await dHome;
@@ -1555,7 +1577,11 @@ export class TableRenderer {
     for (const cv of sv.cardsV) cv.state = 'none';
     man.slump = 0;
     man.dim = 0.2;
-    // stand up
+    // stand up. A player behind the table has his name plate right above his head: it fades out first, so he
+    // never stands up into it (change 0016: a head never goes under anything)
+    const behindPlate = S.view === 'front';
+    if (behindPlate) await this._tw(160, (k) => { sv.plateAlpha = Math.min(sv.plateAlpha, 1 - k); }, Ease.outQuad);
+    if (g !== this._gen) return;
     await this._tween(man, 'stand', 1, 380, Ease.outQuad);
     if (g !== this._gen) return;
     const dir = S.anchor.x < L.cx ? -1 : 1;
@@ -1564,10 +1590,11 @@ export class TableRenderer {
     const x0 = S.anchor.x;
     const dist = Math.abs(endX - x0);
     const dur = clamp(dist / (L.u * 7) * 1000, 700, 1500);
+    const pa0 = sv.plateAlpha;
     await this._tw(dur, (k) => {
       man.walk.x = lerp(x0, endX, k);
       man.walk.phase = (dist * k) / (L.u * 0.55);
-      sv.plateAlpha = 1 - seg(k, 0, 0.5);
+      sv.plateAlpha = Math.min(pa0, 1 - seg(k, 0, 0.5));
     }, Ease.inQuad);
     if (g !== this._gen) return;
     this._clearSeat(sv);
@@ -1596,16 +1623,19 @@ export class TableRenderer {
     const dist = Math.abs(S0.anchor.x - startX);
     const dur = clamp(dist / (L.u * 7) * 1000, 700, 1500);
     this._floater(s, 'NEW PLAYER: ' + (sv.name || ''), 'action', 2.0);
+    // a newcomer behind the table would stand under his own plate (right above his head): it fades in once he sits
+    const behindPlate = S0.view === 'front';
     await this._tw(dur, (k) => {
       const A = this.L.seats[s].anchor; // live: the layout may still be re-scaling
       man.walk.x = lerp(startX, A.x, k);
       man.walk.y = A.y;
       man.walk.phase = (dist * k) / (L.u * 0.55);
-      sv.plateAlpha = seg(k, 0.6, 1);
+      sv.plateAlpha = behindPlate ? 0 : seg(k, 0.6, 1);
     }, Ease.outQuad);
     if (g !== this._gen) return;
     man.walk = null;
     await Promise.all([this._tween(man, 'stand', 0, 320, Ease.inOutQuad), this._tw(320, (k) => { sv.pileAlpha = k; }, Ease.outQuad)]);
+    if (behindPlate && g === this._gen) await this._tw(200, (k) => { sv.plateAlpha = k; }, Ease.outQuad);
     this.sound.chip(3);
   }
 
@@ -1711,7 +1741,7 @@ export class TableRenderer {
     ctx.setTransform(dpr, 0, 0, dpr, sh.x * dpr, sh.y * dpr);
     // Strict layer order (owner item B), bottom to top:
     //   1 table                       background, rail, felt (one pre-rendered layer)
-    //   2 felt objects                deck / burn / muck, board, pots, seat chip piles and bets, dealer button,
+    //   2 felt objects                deck / burn / muck, seat chip piles and bets, pots, board, dealer button,
     //                                 all-in ray bursts
     //   3 figures                     bodies (those behind the table clipped by the rail), then all arms
     //   4 name plates                 + the acting player's glow / thinking bar and head ring
@@ -1723,13 +1753,14 @@ export class TableRenderer {
     //  10 things in motion            flying chips / cards, confetti and sparks
     if (this.tableLayer) ctx.drawImage(this.tableLayer, 0, 0, L.W, L.H);
 
-    // 2. felt objects
+    // 2. felt objects. The players' stacks and bets first, then the pots and the board: a big stack of a side seat
+    // at 1.5x reached over the first board card (P4: nothing covers the board, change 0016)
     drawDeck(ctx, this.cardArt, L.deck.x, L.deck.y, L.smallW, 6);
     if (this.burnN) drawBurn(ctx, this.cardArt, L.burn.x, L.burn.y, L.smallW, this.burnN);
     if (this.muckN) drawMuck(ctx, this.cardArt, L.muck.x, L.muck.y, L.smallW, this.muckN);
+    for (const sv of this.seats) if (sv.occ) this._drawSeatChips(ctx, sv);
     this._drawPots(ctx);
     this._drawBoard(ctx);
-    for (const sv of this.seats) if (sv.occ) this._drawSeatChips(ctx, sv);
     this._drawButton(ctx);
     this.fx.drawBursts(ctx);
 
@@ -1828,7 +1859,8 @@ export class TableRenderer {
    */
   _drawBodyClipped(ctx, man, ox, oy, nx, ny) {
     const u = this.L.u;
-    const d = -0.08 * u + Math.max(0, man.lean) * 1.25 * u;
+    // the inward share of the lean actually posed (a deep lean follows the seat's lane, change 0016)
+    const d = -0.08 * u + Math.max(0, man.leanIn != null ? man.leanIn : man.lean) * 1.25 * u;
     const px = ox - nx * d, py = oy - ny * d;
     const tx = -ny, ty = nx, B = 5000;
     ctx.save();
@@ -2031,12 +2063,24 @@ export class TableRenderer {
     const a = cardSlots(L, s, false), b = cardSlots(L, s, true);
     const r = sv.revealP;
     const dim = sv.folded ? 0.5 : 1;
+    // a shown hand wears its owner's colour (change 0016); the hero's own cards do not need it
+    const owner = s !== this.hero && r > 0.01 && sv.man && sv.man.accent ? sv.man.accent.main : null;
+    // a reveal whose straight slide would pass over a head (layout S.revealCross) crossfades instead: the backs fade
+    // where they lay while the cards turn over at their tabled spot (change 0016)
+    const cross = r > 0.001 && r < 0.999 && L.seats[s] && L.seats[s].revealCross && s !== this.hero;
     for (let k = 0; k < 2; k++) {
       const cv = sv.cardsV[k];
       if (cv.state === 'none' || cv.fly) continue;
+      const up = cv.state === 'up', frame = owner && up ? owner : null;
+      if (cross) {
+        const fin = Math.min(1, Math.max(0, r));
+        this.cardArt.draw(ctx, null, a[k].x, a[k].y - cv.lift, a[k].w, a[k].rot, 1, dim * (1 - fin));
+        this.cardArt.draw(ctx, up ? cv.card : null, b[k].x, b[k].y - cv.lift, b[k].w, b[k].rot, cv.flip, dim * fin, frame);
+        continue;
+      }
       const x = lerp(a[k].x, b[k].x, r), y = lerp(a[k].y, b[k].y, r) - cv.lift;
       const w = lerp(a[k].w, b[k].w, r), rot = lerp(a[k].rot, b[k].rot, r);
-      this.cardArt.draw(ctx, cv.state === 'up' ? cv.card : null, x, y, w, rot, cv.flip, dim);
+      this.cardArt.draw(ctx, up ? cv.card : null, x, y, w, rot, cv.flip, dim, frame);
     }
   }
 
@@ -2109,7 +2153,7 @@ export class TableRenderer {
     const reqs = [];
     for (const sv of this.seats) {
       if (!sv.occ || !sv.handLabel || sv.hasCards === false) continue;
-      const st = sv.handWin ? this.styles.hand : this.styles.handDim;
+      const st = this._ownerStyle(sv.handWin ? this.styles.hand : this.styles.handDim, sv);
       const p = this.pills.get(sv.handLabel, st);
       const short = handPillShort(sv.handLabel);
       const ps = short ? this.pills.get(short, st) : null;
@@ -2125,7 +2169,9 @@ export class TableRenderer {
       tc.down.map((c) => c.seat).join(','), tc.hero ? 1 : 0, pots.map(rk).join(';'), bets.map(rk).join(';')].join('|');
     if (this._pillKey !== key) {
       this._pillKey = key;
-      this._pillPos = placeHandPills(this.L, reqs, { shown: tc.shown, down: tc.down, hero: tc.hero, potLabels: pots, betLabels: bets });
+      // the chip stacks as they stand when the pills are placed (not part of the key: a winner's stack growing
+      // during the rake must not make the pills jump)
+      this._pillPos = placeHandPills(this.L, reqs, { shown: tc.shown, down: tc.down, hero: tc.hero, potLabels: pots, betLabels: bets, stacks: this._stackRects() });
     }
     for (const p of this._pillPos) {
       const q = reqs.find((r) => r.seat === p.seat);
@@ -2133,6 +2179,36 @@ export class TableRenderer {
       this.pills.draw(ctx, p.alt && q.alt ? q.alt.text : q.text, q.st, p.x, p.y, p.scale);
       this._handRects.push(p.R);
     }
+  }
+
+  /** Every occupied seat's chip stack as drawn (the sprite's box, 2 px of its shadow padding off): [{seat, R}]. */
+  _stackRects() {
+    const out = [];
+    for (const sv of this.seats) {
+      if (!sv.occ || sv.pileHide || !(sv.dStack > 0)) continue;
+      const sp = this._seatPile(sv), S = this.L.seats[sv.seat];
+      if (!sp || !S) continue;
+      const x0 = S.stack.x - sp.ax, y0 = S.stack.y - sp.ay;
+      out.push({ seat: sv.seat, R: { x0: x0 + 2, y0: y0 + 2, x1: x0 + sp.w - 2, y1: y0 + sp.h - 2 } });
+    }
+    return out;
+  }
+
+  /**
+   * A pill style carrying the owner's colour strip (change 0016, "whose shown hand is whose"): the same colour as
+   * the player's shirt and the strip on his name plate.
+   */
+  _ownerStyle(st, sv) {
+    const accent = sv.man && sv.man.accent ? sv.man.accent.main : null;
+    if (!accent) return st;
+    const key = st.key + '|' + accent;
+    let o = this._ownerStyles && this._ownerStyles.get(key);
+    if (!o) {
+      if (!this._ownerStyles || this._ownerStyles.size > 200) this._ownerStyles = new Map();
+      o = { ...st, strip: accent, key };
+      this._ownerStyles.set(key, o);
+    }
+    return o;
   }
 }
 

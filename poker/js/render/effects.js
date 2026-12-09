@@ -54,6 +54,16 @@ export class Pills {
       c.fill();
       c.shadowColor = 'transparent';
       if (style.border) { c.lineWidth = 1; c.strokeStyle = style.border; c.stroke(); }
+      if (style.strip) {
+        // the owner's colour on the left end, like the name plate's strip (change 0016: whose hand is whose); it
+        // sits in the left padding, so the pill keeps its size
+        c.save();
+        rr(c, 0, 0, w, h, style.radius != null ? style.radius : h / 2);
+        c.clip();
+        c.fillStyle = style.strip;
+        c.fillRect(0, 0, Math.max(3, style.size * 0.34), h);
+        c.restore();
+      }
     }
     c.font = font;
     c.textAlign = 'center';
@@ -236,10 +246,27 @@ export class Effects {
   floater(text, style, x, y, opts = {}) {
     // opts.below: for a seat floater, y is the plate's top edge and `below` its bottom edge; the pill sits above
     // the plate (never over the name) or, with no room above, below it
-    this.floaters.push({ text, style, x, y, below: opts.below, age: 0, life: opts.life || 1.6, rise: opts.rise != null ? opts.rise : 10, seat: opts.seat, scale: opts.scale || 1 });
+    this.floaters.push({ text, style, x, y, below: opts.below, age: 0, life: opts.life || 1.6, rise: opts.rise != null ? opts.rise : 10, seat: opts.seat, scale: opts.scale || 1, R: opts.R || null });
     if (opts.seat != null) {
       // one live floater per seat: drop older ones
       for (let i = this.floaters.length - 2; i >= 0; i--) if (this.floaters[i].seat === opts.seat) this.floaters.splice(i, 1);
+    }
+  }
+
+  /**
+   * A seat is about to lean in deep (a shove, a splash, raking a pot): every OTHER seat's floater whose rect (the
+   * placement's swept rect, R) touches that seat's lean lane fades out within ~0.2 s, before the head gets there
+   * (change 0016: a head never goes under anything; floaters are transient and keep off only their own lane).
+   */
+  dismissFloatersIn(rects, seat) {
+    if (!rects || !rects.length) return;
+    for (const f of this.floaters) {
+      if (f.seat === seat || !f.R) continue;
+      if (rects.some((q) => q.x0 < f.R.x1 && f.R.x0 < q.x1 && q.y0 < f.R.y1 && f.R.y0 < q.y1)) {
+        // jump to the fade-out phase (the last 25 % of the life) and keep it short
+        const life = Math.min(f.life, f.age + 0.2);
+        if (life < f.life) { f.life = life; f.fadeFrom = f.fadeFrom == null ? f.age : f.fadeFrom; }
+      }
     }
   }
 
@@ -380,7 +407,9 @@ export class Effects {
     for (const f of this.floaters) {
       const p = f.age / f.life;
       const pop = f.age < 0.18 ? 0.6 + 0.4 * easeOutBack(f.age / 0.18) : 1;
-      const a = f.age < 0.1 ? f.age / 0.1 : p > 0.75 ? (1 - p) / 0.25 : 1;
+      let a = f.age < 0.1 ? f.age / 0.1 : p > 0.75 ? (1 - p) / 0.25 : 1;
+      // dismissed (a deep lean is coming through): a straight 0.2 s fade from where it was
+      if (f.fadeFrom != null) a = Math.min(a, Math.max(0, (f.life - f.age) / Math.max(0.01, f.life - f.fadeFrom)));
       const rise = f.rise * Math.min(1, p * 1.5);
       const s0 = pills.get(f.text, f.style), k = f.scale || 1;
       const s = { w: s0.w * k, h: s0.h * k };

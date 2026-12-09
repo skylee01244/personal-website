@@ -15,6 +15,7 @@
 // Idle life (cheap, time based): breathing, blinks, look-arounds, glancing at the cards, finger drums.
 
 import { clamp, lerp } from './tween.js';
+import { leanVector, hopLift, LEAN_KNEE } from './layout.js';
 
 export function hashStr(s) {
   s = String(s == null ? '' : s);
@@ -86,6 +87,8 @@ export class Stickman {
     this.alpha = 1;
     this.dim = 0;
     this.shock = 0; // wide eyes (all-in moments)
+    this.awardPose = false; // raking a pot in: deep leans follow the seat's award lane (layout.placeLeans)
+    this.leanIn = 0; // the inward share of the lean actually posed (the rail clip follows it)
     // idle state
     this._t = 0;
     this._blink = 0;
@@ -175,7 +178,9 @@ export class Stickman {
     const headR = 0.55 * b;
     sk.headR = headR;
     const breath = Math.sin(t * 1.7 + (this.seed % 100)) * 0.02;
-    hy -= this.stand * 0.95 * b + this.hop * 0.45 * b;
+    // the winner's hop follows the seat's hop scale (change 0016: S.hopK, a seat whose plate sits right above
+    // its head bobs down instead of hopping into the plate)
+    hy -= this.stand * 0.95 * b + (w ? this.hop * 0.45 * b : hopLift(S, this.hop, b));
     if (w) hy -= Math.abs(Math.sin(w.phase)) * 0.09 * b;
     sk.hip.x = hx; sk.hip.y = hy;
     // A player behind the table who slumps (folded, lost a showdown) only droops a little: sinking the
@@ -184,14 +189,27 @@ export class Stickman {
     // seen from behind and above, a seated torso is foreshortened; standing/walking restores it
     const torsoK = S.view === 'back' ? lerp(1.1, 1.55, w ? 1 : this.stand) : 1.55;
     const torso = torsoK * b * (1 + breath) * (1 - 0.12 * slump);
-    const restLean = w ? 0.08 : view === 'side' ? 0.3 : 0.1;
-    const L = (restLean + this.lean * 0.95 - slump * 0.05) * b;
-    sk.sh.x = hx + inX * L;
-    sk.sh.y = hy - torso + inY * L * (view === 'front' ? 0.75 : 0.6) + slump * 0.22 * b;
+    // the lean (change 0016, layout.leanVector): straight in up to the knee, then along the seat's lean lane
+    // (S.leanDir) and only as deep as is clear (S.leanMax): the head is never under the player's own cards
+    let Vx, Vy;
+    // a winner raking the pot leans along the seat's award lane (tabled cards may be out then), else the betting one
+    const lane = this.awardPose && S.award ? S.award : S;
+    if (w) {
+      const Lw = (0.08 + this.lean * 0.95 - slump * 0.05) * b;
+      Vx = inX * Lw; Vy = inY * Lw; this.leanIn = this.lean;
+    } else {
+      const V = leanVector(S, this.lean, slump, b, lane);
+      Vx = V.x; Vy = V.y; this.leanIn = V.inward;
+    }
+    sk.sh.x = hx + Vx;
+    sk.sh.y = hy - torso + Vy * (view === 'front' ? 0.75 : 0.6) + slump * 0.22 * b;
     const lookX = this.look + this._lookT;
     const down = Math.max(this.lookDown, this._glance > 0 ? Math.sin(Math.min(1, this._glance) * Math.PI) : 0);
-    sk.head.x = sk.sh.x + inX * L * 0.22 + lookX * 0.1 * b + (view === 'side' ? facing * 0.06 * b : 0);
-    sk.head.y = sk.sh.y - 0.2 * b - headR + slump * 0.28 * b + down * 0.1 * b + (inY > 0 ? inY * L * 0.15 : 0);
+    sk.head.x = sk.sh.x + Vx * 0.22 + lookX * 0.1 * b + (view === 'side' ? facing * 0.06 * b : 0);
+    sk.head.y = sk.sh.y - 0.2 * b - headR + slump * 0.28 * b + down * 0.1 * b + (Vy > 0 ? Vy * 0.15 : 0);
+    // a shortened deep lean leaves the arms the reach the lean would have given (elastic arms: they still meet
+    // the chips they push or rake)
+    const lost = !w && this.lean > LEAN_KNEE && lane.leanMax != null && lane.leanMax < 1 ? ((this.lean - LEAN_KNEE) * (1 - lane.leanMax)) / (1 - LEAN_KNEE) : 0;
     if (view === 'side') {
       sk.sA.x = sk.sh.x - facing * 0.1 * b; sk.sA.y = sk.sh.y + 0.12 * b;
       sk.sB.x = sk.sh.x + facing * 0.12 * b; sk.sB.y = sk.sh.y + 0.16 * b;
@@ -230,7 +248,7 @@ export class Stickman {
       const reach = Math.hypot(tx - s.x, ty - s.y);
       // seen from behind, resting arms bend more (elbows out on the rail, hands together in front)
       const slack = view === 'back' && !w ? 1.32 : 1.14;
-      const total = clamp(reach * slack, 1.45 * b, (this.maxReach || 3.2) * b);
+      const total = clamp(reach * slack, 1.45 * b, ((this.maxReach || 3.2) + lost * 1.2) * b);
       l1 = total * 0.5; l2 = total * 0.5;
       if (view === 'side' || w) solveArm(s.x, s.y, tx, ty, l1, l2, 0, 1, sk.arms[i]);
       else solveArm(s.x, s.y, tx, ty, l1, l2, i === 0 ? -1 : 1, view === 'back' ? 0.15 : 0.25, sk.arms[i]);
