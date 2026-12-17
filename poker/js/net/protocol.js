@@ -1,3 +1,4 @@
+import { cleanAvatar } from '../config/avatar.js';
 // Multiplayer wire protocol (change/0007-multiplayer.md has the full catalogue with examples).
 //
 // Every message is a JSON object { v: 1, type, ... }. The HOST runs the only engine; clients are untrusted:
@@ -180,7 +181,7 @@ export function parseClientMessage(raw) {
       if (raw.app !== undefined && raw.app !== APP_ID) return bad('version');
       if (raw.name !== undefined && !isStr(raw.name, 200)) return bad('bad name');
       if (raw.token !== undefined && raw.token !== null && !(isStr(raw.token, LIMITS.tokenChars) && /^[0-9a-f]{16,64}$/.test(raw.token))) return bad('bad token');
-      return { ok: true, msg: { type, name: raw.name === undefined ? '' : raw.name, token: raw.token || null } };
+      return { ok: true, msg: { type, ...(raw.avatar ? { avatar: cleanAvatar(raw.avatar) } : {}), name: raw.name === undefined ? '' : raw.name, token: raw.token || null } };
     }
     case 'ready':
       if (typeof raw.ready !== 'boolean') return bad('bad ready');

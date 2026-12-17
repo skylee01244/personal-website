@@ -1,3 +1,4 @@
+import { cleanAvatar, DEFAULT_AVATAR } from '../config/avatar.js';
 // User settings: persisted in localStorage under 'poker.settings.v1', with change events,
 // plus the settings form used by both the Settings panel and the single-player setup screen.
 import { Emitter, h, loadJSON, saveJSON, safeStorage } from './dom.js';
@@ -9,6 +10,7 @@ export const SETTINGS_KEY = 'poker.settings.v1';
 export const ANIM_SPEEDS = [0.5, 1, 1.5, 2, 3, 0];
 
 export const DEFAULT_SETTINGS = Object.freeze({
+  avatar: DEFAULT_AVATAR,
   playerName: '',         // last name used (lobby pre-fill); max 16 chars
   animSpeed: 1,           // 0.5 | 1 | 1.5 | 2 | 3, or 0 = instant
   fourColor: false,       // four-colour deck (renderer)
@@ -29,6 +31,7 @@ const BOOL_KEYS = ['fourColor', 'sound', 'haptics', 'confirmFold', 'showPotOdds'
 export function normaliseSettings(input) {
   const src = input && typeof input === 'object' ? input : {};
   const out = { ...DEFAULT_SETTINGS };
+  out.avatar = Object.freeze(cleanAvatar(src.avatar));
   if (typeof src.playerName === 'string') out.playerName = src.playerName.trim().slice(0, 16);
   if (ANIM_SPEEDS.includes(Number(src.animSpeed))) out.animSpeed = Number(src.animSpeed);
   for (const k of BOOL_KEYS) if (typeof src[k] === 'boolean') out[k] = src[k];
@@ -53,6 +56,7 @@ export class Settings extends Emitter {
   /** Merge a patch, validate, persist, and emit 'change' (settings, changedKeys) if anything changed. */
   set(patch) {
     const next = normaliseSettings({ ...this._v, ...patch });
+    if (JSON.stringify(next.avatar) === JSON.stringify(this._v.avatar)) next.avatar = this._v.avatar;
     const changed = Object.keys(next).filter((k) => next[k] !== this._v[k]);
     if (!changed.length) return [];
     this._v = next;
@@ -61,7 +65,7 @@ export class Settings extends Emitter {
     return changed;
   }
 
-  reset() { return this.set({ ...DEFAULT_SETTINGS, playerName: this._v.playerName }); }
+  reset() { return this.set({ ...DEFAULT_SETTINGS, playerName: this._v.playerName, avatar: this._v.avatar }); }
 
   /** Subscribe to changes: cb(settings, changedKeys). Returns an unsubscribe function. */
   onChange(cb) { return this.on('change', cb); }

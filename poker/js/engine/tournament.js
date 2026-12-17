@@ -186,7 +186,8 @@ export class TournamentDirector {
    * lognormal spread around the average bag for presets that start later (Day 2 / Final Day).
    * Call before registerTablePlayers.
    */
-  createBots(count) {
+  createBots(count, reservedNames = []) {
+    for (const name of reservedNames) this._usedNames.add(name);
     const out = [];
     const late = (this.preset.startLevel || 1) > 1;
     // late starts (Day 2 / Final Day) bag whole chips of the first level's smallest denomination
@@ -195,7 +196,7 @@ export class TournamentDirector {
       const stack = late
         ? drawStack(this._fieldRng, this.preset.startingStack, { sigma: 0.55, minFrac: 0.2, maxFrac: 3.5, round })
         : this.preset.startingStack;
-      const p = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames });
+      const p = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames, practice: this.preset.practice });
       out.push(p);
     }
     return out;
@@ -239,7 +240,7 @@ export class TournamentDirector {
     }
     const pay = computePayouts({
       entries: this.totalEntries,
-      buyIn: this.preset.buyInKRW,
+      buyIn: this.preset.entryPoints ?? this.preset.buyInKRW,
       gtd: this.preset.gtdKRW,
       rake: this.preset.rake ?? 0.15,
       paidFraction: this.preset.paidFraction ?? 0.15,
@@ -365,7 +366,7 @@ export class TournamentDirector {
   _takeFromField(seat) {
     const stack = this._field.drawRefillStack({ unit: chipUnitFor(this.level) });
     this._field.take(stack);
-    const player = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames });
+    const player = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames, practice: this.preset.practice });
     this._known.set(player.id, { id: player.id, name: player.name, stack, seat });
     return player;
   }
@@ -399,7 +400,8 @@ export class TournamentDirector {
   }
 
   _milestones(ev) {
-    if (this.paidPlaces <= 0) return;
+    // Winner-takes-all practice has no payout jump before the final hand.
+    if (this.paidPlaces <= 0 || (this.preset.practice && this.mode === 'sng')) return;
     if (!this._bubbleEmitted && this.playersLeft === this.paidPlaces + 1) {
       this._bubbleEmitted = true;
       ev.push({ t: 'bubble' });
@@ -464,8 +466,9 @@ export class TournamentDirector {
       avgStack: this.playersLeft > 0 ? Math.round(this.totalChips / this.playersLeft) : 0,
       totalChips: this.totalChips,
       paidPlaces: this.paidPlaces,
+      practice: !!this.preset.practice,
       prizePool: this.prizePool,
-      isBubble: this.paidPlaces > 0 && this.playersLeft === this.paidPlaces + 1,
+      isBubble: !(this.preset.practice && this.mode === 'sng') && this.paidPlaces > 0 && this.playersLeft === this.paidPlaces + 1,
       isITM: this.paidPlaces > 0 && this.playersLeft <= this.paidPlaces,
       isFinalTable: this._finalTable,
       level: lvl,

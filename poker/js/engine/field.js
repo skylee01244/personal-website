@@ -72,12 +72,27 @@ export function pickProfile(rng) {
   return 'tag';
 }
 
+const NICKNAMES = [
+  'Miles', 'Priya', 'Ren', 'Jordan', 'Mateo', 'Amara', 'Sam', 'Noor', 'Hugo', 'Ivy', 'Kai', 'Inez',
+  'Luca', 'Quinn', 'Bo', 'Zara', 'Ari', 'Jo', 'Ada', 'Lena', 'Ezra', 'Max', 'Zoe', 'Jules', 'Ava',
+  'Jin', 'Val', 'Avery', 'Sami', 'Toni', 'Remy', 'Yuna', 'Ali', 'Dev', 'Sofia', 'Min', 'Ben', 'Leo',
+];
+
+function nickname(rng, used) {
+  const start = rng.int(NICKNAMES.length);
+  for (let i = 0; i < NICKNAMES.length; i++) {
+    const name = NICKNAMES[(start + i) % NICKNAMES.length];
+    if (!used?.has(name)) { used?.add(name); return { name, country: null }; }
+  }
+  return randomName(rng, used);
+}
+
 /**
  * A new bot player record ready for HoldemTable#seatPlayer.
  * avatar = { seed, country }: the renderer derives looks deterministically from the seed.
  */
-export function makeBotPlayer(rng, { id, stack, usedNames = null, profile } = {}) {
-  const { name, country } = randomName(rng, usedNames);
+export function makeBotPlayer(rng, { id, stack, usedNames = null, profile, practice = false } = {}) {
+  const { name, country } = practice ? nickname(rng, usedNames) : randomName(rng, usedNames);
   return {
     id,
     name,

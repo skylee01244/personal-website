@@ -94,23 +94,52 @@ export function suitPathD(suit, x, y, s) {
 }
 
 const SUIT_INK = { s: '#16161a', c: '#16161a', h: '#d0202e', d: '#d0202e' }; // cards.js COLORS_2
-const RANK_TEXT = { T: '10' };
+// Two-colour letterpress-style indices and mirrored court illustration.
+// Drawn at the lobby's 86 × 120 design size, independent of the table deck.
+function cardFaceSvg(rank, suit, width) {
+  const ink = SUIT_INK[suit];
+  const corner = `<text x="13" y="24" text-anchor="middle" fill="${ink}" font-size="23" font-weight="700" font-family="Georgia,serif">${rank}</text>
+    <path d="${suitPathD(suit,13,34,13)}" fill="${ink}"/>`;
+  const king = `<g stroke="#242330" stroke-width="1" stroke-linejoin="round">
+    <path fill="#ba2837" d="M24 60V13H62V60Z"/>
+    <path fill="#203453" d="M24 43L35 39H56L62 42V60H24Z"/>
+    <path fill="#e9b64d" d="M24 46L46 60H36L24 53ZM62 38L35 60H46L62 46Z"/>
+    <path fill="#f4d68c" d="M33 26Q28 32 32 41L37 39L33 45L43 42L53 46L55 39L59 43Q60 29 52 23Z"/>
+    <path fill="#fff0cf" d="M35 25L35 31L32 35L36 36Q36 44 43 45L52 33V25Z"/>
+    <path fill="#262834" d="M36 38Q40 34 44 37L47 32L52 31Q54 43 46 48L40 51L42 47Q34 47 36 38Z"/>
+    <path fill="none" stroke="#efc76b" d="M37 40L42 40M45 39Q50 40 49 36M46 42L44 45"/>
+    <path fill="none" d="M36 30Q39 28 42 30M37 32H40M48 31L50 30"/>
+    <path fill="#f4c461" d="M32 26L27 15L36 20L38 14L43 19L49 14L51 20L59 15L55 26Z"/>
+    <path d="M32 23H55M29 48L36 52M54 53L60 48" stroke="#413245"/>
+    <circle fill="#b61d2b" cx="44" cy="23" r="2.3"/>
+    <path d="M26 31V41M29 33V38M59 31V38" stroke="#ffe4a5" />
+    <path fill="#fff5d8" d="M27 58L29 55L31 58L29 60ZM55 58L57 55L59 58L57 60Z"/>
+  </g>`;
+  const ace = `<g transform="translate(-4 0)">
+    <path d="${suitPathD(suit,43,59,46)}" fill="#13262a"/>
+    <path d="${suitPathD(suit,43,59,39)}" stroke="#ecca86" stroke-width=".8" fill="none"/>
+    <path d="${suitPathD(suit,43,59,23)}" stroke="#ecca86" stroke-dasharray="1 1" fill="none"/>
+    <path d="M43 48L45 56L51 59L45 61L43 68L41 61L35 59L41 56Z" fill="#f6d396"/>
+    <path d="M28 87H38M48 87H58M41 87L43 85L45 87L43 89Z" stroke="#ac7e3d" fill="#ac7e3d"/>
+  </g>`;
+  return `<g transform="scale(${width / 86})">
+    <rect width="86" height="120" rx="7" fill="#fff4db" stroke="#d4bd92"/>
+    <rect x="3" y="3" width="80" height="114" rx="5" fill="url(#ha-paper)" stroke="#d4bd92" stroke-width=".55"/>
+    ${corner}${rank === 'K' ? king : ace}
+    <g transform="rotate(180 43 60)">${corner}${rank === 'K' ? king : ''}</g></g>`;
+}
 
-/**
- * One card face, w wide (height 1.4 w), top-left at the origin: cards.js paintFace() as SVG. The in-game J/Q/K
- * frame accent is left out: at hero size its corner runs into the index suit.
- */
-function cardFaceSvg(rank, suit, w) {
-  const h = w * 1.4;
-  const col = SUIT_INK[suit] || '#111';
-  const txt = RANK_TEXT[rank] || rank;
-  return `<rect width="${n2(w)}" height="${n2(h)}" rx="${n2(w * 0.1)}" fill="#fdfcf7" stroke="rgba(0,0,0,.28)" stroke-width="${n2(Math.max(0.6, w * 0.02))}"/>`
-    + `<rect width="${n2(w)}" height="${n2(h)}" rx="${n2(w * 0.1)}" fill="url(#ha-paper)"/>`
-    + `<text x="${n2(w * 0.27)}" y="${n2(w * 0.5)}" text-anchor="middle" fill="${col}" font-size="${n2(txt.length > 1 ? w * 0.42 : w * 0.5)}" font-weight="800" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif">${txt}</text>`
-    + `<path d="${suitPathD(suit, w * 0.27, w * 0.73, w * 0.28)}" fill="${col}"/>`
-    // the big pip: in-game it is (0.62 w, 0.66 h) at 0.56 w, which touches the index suit; that is invisible at
-    // table size but shows at hero size, so here it sits a little lower and smaller
-    + `<path d="${suitPathD(suit, w * 0.64, h * 0.7, w * 0.5)}" fill="${col}"/>`;
+// Thin brass sunburst around the deck.
+function rays() {
+  let lines = '';
+  for (let i = 0; i < 60; i++) {
+    const a = i * 6;
+    if (a > 110 && a < 250) continue;
+    lines += `<path transform="rotate(${a} 140 112)" d="M140 42V${i % 3 === 0 ? 7 : 18}" />`;
+  }
+  return `<g fill="none" stroke="#f8d48a" stroke-width=".6" opacity=".45">${lines}
+    <circle cx="140" cy="112" r="98" stroke-dasharray=".6 3"/></g>
+    <path fill="#f7ce80" d="M36 52l2 9 7 2-7 2-2 9-2-9-7-2 7-2zm200 26 2 10 7 2-7 2-2 9-2-9-7-2 7-2zM205 26l1 5 5 1-5 1-1 6-1-6-5-1 5-1ZM23 111l1 6 5 1-5 1-1 6-1-6-5-1 5-1z"/>`;
 }
 
 /** A darker shade of a #rrggbb colour (chips.js shade() with a negative amount). */
@@ -122,8 +151,8 @@ function darker(hex, amt) {
 
 /** Chip colours from js/render/chips.js DENOMS. */
 const CHIP = {
-  green: { base: '#17a356', edge: '#ffffff', inlay: '#55c98a' }, // 25,000
-  black: { base: '#202026', edge: '#f2f2f2', inlay: '#3c3c46' }, // 100
+  red: { base: '#b02f3a', edge: '#fce5bc', inlay: '#df5642' },
+  black: { base: '#142735', edge: '#f2dcac', inlay: '#325161' },
 };
 
 /** A point on an ellipse at angle t (canvas convention: y down, angles grow clockwise on screen). */
@@ -165,7 +194,7 @@ function chipStackSvg(d, n, x, y, rc, variant = 0) {
 }
 
 /**
- * The home screen's hero art: A♠ and K♥ fanned behind a green and a black chip stack, on a soft gold glow.
+ * The home screen's hero art: A♠ and K♥ fanned behind a red and a black chip stack, on a soft gold glow.
  * viewBox 0 0 280 200. Hooks for the entrance animation (css/styles.css, "home"): each card's inner
  * <g class="ha-card"> carries --ha-from (the counter-rotation that stands it upright), so the pair fans out;
  * each <g class="ha-chips"> settles from above. Without CSS (or with reduced motion) the art is simply static.
@@ -188,9 +217,10 @@ export function heroArtSvg() {
     + '</defs>'
     + '<ellipse cx="140" cy="96" rx="138" ry="96" fill="url(#ha-glow)"/>'
     + '<ellipse cx="140" cy="186" rx="124" ry="13" fill="url(#ha-floor)"/>'
-    + card('A', 's', 120, -12)
-    + card('K', 'h', 160, 10)
-    + `<g class="ha-chips ha-chips--l">${chipStackSvg(CHIP.green, 3, 64, 176, 23, 0)}</g>`
-    + `<g class="ha-chips ha-chips--r">${chipStackSvg(CHIP.black, 5, 218, 179, 23, 1)}</g>`
+    + rays()
+    + card('A', 's', 118, -12)
+    + card('K', 'h', 162, 10)
+    + `<g class="ha-chips ha-chips--l">${chipStackSvg(CHIP.red, 4, 59, 170, 22, 0)}</g>`
+    + `<g class="ha-chips ha-chips--r">${chipStackSvg(CHIP.black, 6, 217, 173, 22, 1)}</g>`
     + '</svg>';
 }

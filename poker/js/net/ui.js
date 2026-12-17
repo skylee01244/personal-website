@@ -43,7 +43,7 @@ function titleAlerts() {
 // =============================================================================================
 
 class NetBar {
-  constructor(ui, { code, onChat, onRetry }) {
+  constructor(ui, { code, seatCount, onChat, onRetry }) {
     this.text = h('span', { class: 'netbar__text' });
     this.retry = h('button', { type: 'button', class: 'netbar__retry', hidden: true, onclick: () => onRetry && onRetry() }, 'Retry');
     this.pop = h('div', { class: 'netchat', hidden: true, role: 'menu', 'aria-label': 'Quick chat' },
@@ -51,7 +51,7 @@ class NetBar {
     const chat = h('button', { type: 'button', class: 'netbar__chat', 'aria-label': 'Quick chat', title: 'Quick chat', 'aria-haspopup': 'menu', onclick: () => { this.pop.hidden = !this.pop.hidden; } }, '💬');
     this.el = h('div', { class: 'netbar', dataset: { state: 'ok' }, role: 'status', 'aria-live': 'polite' },
       h('span', { class: 'netbar__dot', 'aria-hidden': 'true' }), h('span', { class: 'netbar__code' }, code), this.text, this.retry, chat);
-    this.wrap = h('div', { class: 'netwrap' }, this.el, this.pop);
+    this.wrap = h('div', { class: 'netwrap', dataset: { seats: seatCount } }, this.el, this.pop);
     const overlay = ui.getStage().querySelector('.stage__overlay') || ui.getStage();
     overlay.append(this.wrap);
     // the popover closes on a tap anywhere else, or Escape
@@ -181,7 +181,7 @@ export class HostRoom {
 
   async start(config) {
     if (!this.session || this.inGame) return;
-    this.updateConfig(config); // the name field does not fire onChange: take the final name now
+    this.updateConfig(config);
     let cfg;
     try {
       cfg = this.session.start(config);
@@ -209,7 +209,7 @@ export class HostRoom {
     this.handLog = new HandLog();
     gc.addObserver(this.handLog);
     if (this.netbar) this.netbar.destroy();
-    this.netbar = new NetBar(this.ui, { code: this.session.code, onChat: (t) => this.session.chat(t) });
+    this.netbar = new NetBar(this.ui, { seatCount: this.session.gameConfig.seatCount, code: this.session.code, onChat: (t) => this.session.chat(t) });
     this._updateBar();
   }
 
@@ -339,7 +339,7 @@ export class ClientRoom {
     this.code = c;
     this._leaving = false;
     this.join.setConnecting(rejoin ? `Rejoining room ${c}…` : `Connecting to room ${c}…`);
-    const s = new ClientSession({ code: c, name, connect: (cc) => PeerJsTransport.join(cc), storage: safeStorage() });
+    const s = new ClientSession({ code: c, name, avatar: this.ui.settings.value('avatar'), connect: (cc) => PeerJsTransport.join(cc), storage: safeStorage() });
     this.session = s;
     s.on('lobby', ({ players, info }) => this._lobby(players, info));
     s.on('start', (game, o) => this._start(game, o && o.rejoin));
@@ -419,7 +419,7 @@ export class ClientRoom {
       ui.actionbar.setIdle(`Finished ${ordinal(place)} · watching`);
     });
     offs.push(ui.on('settings', (st, changed) => g.applySettings(st, changed || [])));
-    this.netbar = new NetBar(ui, { code: this.code, onChat: (t) => this.session && this.session.chat(t), onRetry: () => this.session && this.session.retryNow() });
+    this.netbar = new NetBar(ui, { seatCount: game.seatCount, code: this.code, onChat: (t) => this.session && this.session.chat(t), onRetry: () => this.session && this.session.retryNow() });
     this._presence(this.session.players || []);
     this.setController({ destroy: () => this.leave() });
   }

@@ -79,9 +79,10 @@ export class ClientSession extends Emitter {
    *         'closed' ({ reason, message }), 'reconnecting' ({ attempt, delayMs }), 'reconnected', 'lost',
    *         'chat' (msg), 'presence' (players), 'speed' (n), 'error' (msg)
    */
-  constructor({ code, name, connect, storage = null, options = {}, now = () => Date.now() }) {
+  constructor({ code, name, avatar, connect, storage = null, options = {}, now = () => Date.now() }) {
     super();
     this.code = code;
+    this.avatar = avatar;
     this.name = cleanName(name, 'Player');
     this.connectFn = connect;
     this.tokens = new TokenStore(storage);
@@ -141,7 +142,7 @@ export class ClientSession extends Emitter {
     const joined = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this._hello = null; reject(new NetError('timeout', 'The host did not answer')); }, this.opts.helloTimeoutMs);
       this._hello = { resolve: (m) => { clearTimeout(timer); resolve(m); }, reject: (e) => { clearTimeout(timer); reject(e); } };
-      t.send(t.hostId, { v: PROTOCOL_VERSION, type: 'hello', app: APP_ID, name: this.name, token: this.token });
+      t.send(t.hostId, { v: PROTOCOL_VERSION, type: 'hello', app: APP_ID, avatar: this.avatar, name: this.name, token: this.token });
     });
     this._startHeartbeat();
     return joined;
@@ -636,6 +637,7 @@ export class ClientGame extends Emitter {
     return {
       place,
       entries: r.entries ?? (r.standings || []).length,
+      practice: !!r.practice,
       payoutKRW: (me && me.payout) || (this.busted && this.busted.payout) || 0,
       handsPlayed: this.stats.hands,
       biggestPot: this.stats.biggestPot || NaN,

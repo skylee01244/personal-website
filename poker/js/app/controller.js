@@ -311,7 +311,7 @@ export class GameController {
       let seat = Number.isInteger(hsp.seat) && hsp.seat >= 0 && hsp.seat < seatCount && !taken.has(hsp.seat) ? hsp.seat : null;
       if (seat == null) seat = seats.find((s) => !taken.has(s));
       taken.add(seat);
-      this.table.seatPlayer(seat, { id: hsp.id, name: hsp.name, stack: hsp.stack || stack, kind: hsp.kind || 'human' });
+      this.table.seatPlayer(seat, { id: hsp.id, name: hsp.name, avatar: hsp.avatar, stack: hsp.stack || stack, kind: hsp.kind || 'human' });
       // a remote player without a driver (NET not wired yet) checks/folds instead of prompting locally
       const driver = hsp.driver || (hsp.kind === 'remote'
         ? { kind: 'remote', id: hsp.id, seat: null, getAction: async (v, legal) => safeFallback(legal) }
@@ -325,7 +325,7 @@ export class GameController {
     const maxPlayers = Math.min(seatCount, td.mode === 'sng' ? (tdOptions(cfg).fieldSize || seatCount) : seatCount);
     let botCount = this.mode === 'host' && Number.isInteger(cfg.botCount) ? cfg.botCount : maxPlayers - humans.length;
     botCount = Math.max(Math.max(0, 2 - humans.length), Math.min(seatCount - humans.length, botCount));
-    const botPlayers = td.createBots(botCount);
+    const botPlayers = td.createBots(botCount, humans.map(p => p.name));
     for (const p of botPlayers) {
       const seat = seats.find((s) => !taken.has(s));
       taken.add(seat);
@@ -500,7 +500,7 @@ export class GameController {
       return this._playersOpt.map((p, i) => ({ kind: 'human', ...p, id: p.id ?? (i === 0 ? this.heroId : `p${i}`), name: p.name || `Player ${i + 1}` }));
     }
     const name = String(cfg.playerName || (cfg.settings && cfg.settings.playerName) || 'Hero').trim().slice(0, 16) || 'Hero';
-    return [{ id: this.heroId ?? 'hero', name, kind: 'human', local: true }];
+    return [{ id: this.heroId ?? 'hero', name, avatar: cfg.settings?.avatar, kind: 'human', local: true }];
   }
 
   _localHuman(spec) {
@@ -1082,6 +1082,7 @@ export class GameController {
       status, error,
       seed: this.seed,
       place,
+      practice: !!td?.preset?.practice,
       payoutKRW: fin ? fin.payout || 0 : 0,
       entries: summary ? summary.totalEntries : null,
       paidPlaces: paid,
@@ -1285,7 +1286,7 @@ export class GameSession {
     ui.actionbar.setIdle(r.place === 1 ? 'You won the tournament!' : 'Tournament over');
     for (;;) {
       const choice = await ui.overlays.showResults({
-        place: r.place || r.entries || 0, entries: r.entries, payoutKRW: r.payoutKRW, handsPlayed: r.handsPlayed,
+        practice: r.practice, place: r.place || r.entries || 0, entries: r.entries, payoutKRW: r.payoutKRW, handsPlayed: r.handsPlayed,
         biggestPot: r.biggestPot ?? NaN, durationMs: r.durationMs, presetName: r.presetName,
         bestHand: r.bestHand || undefined, peakStack: r.peakStack ?? undefined, placesFromMoney: r.placesFromMoney ?? undefined,
         labels: this.sessionHooks.resultLabels || undefined,

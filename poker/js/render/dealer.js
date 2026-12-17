@@ -1,4 +1,4 @@
-// The dealer: a stick figure in a white shirt, black vest, red bow tie and green visor, standing behind
+// The dealer: a stick figure in a white shirt, black vest, silk bow tie and brass pin, standing behind
 // the top-centre of the table facing the players. It reuses the Stickman skeleton/IK; the renderer
 // drives its hands (pitch cards, burn, spread and flip the board, push pots).
 // Also draws the dealer's props on the felt: the deck, the burn pile and the muck.
@@ -7,11 +7,8 @@ import { Stickman } from './stickman.js';
 
 export class Dealer extends Stickman {
   constructor() {
-    super({ id: 'dealer-figure', name: 'Dealer', profile: null, kind: 'dealer' });
-    this.skin = '#efcfae';
-    this.hair = '#2b1d15';
-    this.hat = 'visor';
-    this.shades = false;
+    super({ id: 'dealer-figure', name: 'Dealer', profile: null, kind: 'dealer',
+      avatar: { face: 'male', tone: 1, cut: 1, color: 0 } });
     // a little more reach than the players: the dealer gathers the pot in front of him and pushes it (QA-13)
     this.maxReach = 4.2;
   }
@@ -48,6 +45,9 @@ export class Dealer extends Stickman {
     ctx.lineTo(sk.hip.x + 0.36 * b, sk.hip.y);
     ctx.closePath();
     ctx.fill();
+    // Brass badge on the lapel
+    ctx.fillStyle = '#f1cd79';
+    ctx.fillRect(sk.sh.x + .19*b, sk.sh.y + .39*b, .22*b, .1*b);
     // buttons
     ctx.fillStyle = '#d9c27a';
     for (let k = 0; k < 2; k++) {
@@ -57,7 +57,7 @@ export class Dealer extends Stickman {
     }
     // bow tie
     const x = sk.sh.x, y = sk.sh.y + 0.12 * b;
-    ctx.fillStyle = '#c8202f';
+    ctx.fillStyle = '#842633';
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x - 0.26 * b, y - 0.13 * b);
@@ -73,32 +73,6 @@ export class Dealer extends Stickman {
     ctx.fill();
   }
 
-  _drawHair(ctx) {
-    const sk = this.sk, h = sk.head, r = sk.headR;
-    ctx.fillStyle = this.hair;
-    ctx.beginPath();
-    ctx.arc(h.x, h.y, r * 1.02, Math.PI * 1.05, Math.PI * 1.95);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  _drawHat(ctx) {
-    const sk = this.sk, h = sk.head, r = sk.headR;
-    // visor band
-    ctx.strokeStyle = '#0f6b3c';
-    ctx.lineWidth = r * 0.26;
-    ctx.beginPath();
-    ctx.arc(h.x, h.y + r * 0.05, r * 1.0, Math.PI * 1.15, Math.PI * 1.85);
-    ctx.stroke();
-    // translucent green brim
-    ctx.fillStyle = 'rgba(30,170,95,0.75)';
-    ctx.beginPath();
-    ctx.ellipse(h.x, h.y - r * 0.38, r * 1.1, r * 0.3, 0, 0, Math.PI);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(10,80,45,0.9)';
-    ctx.lineWidth = Math.max(0.6, r * 0.06);
-    ctx.stroke();
-  }
 }
 
 /** Deck: a squared stack of backs. */

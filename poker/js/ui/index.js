@@ -201,13 +201,17 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
   });
   // Home "Tournament info": show the default preset's structure.
   const firstPreset = Array.isArray(presets) ? presets[0] : Object.values(presets || {})[0];
-  if (firstPreset) info.setData({ preset: firstPreset, levels: safeLevels(levelsFor, firstPreset) });
 
   // ------------------------------------------------------------------ screens & sizing
   let currentScreen = null;
   const stopGesture = (e) => e.preventDefault();
   function showScreen(name) {
     if (!screens[name] || name === currentScreen) return;
+    if (name === 'home' && firstPreset) {
+      info.setData({ preset: firstPreset, levels: safeLevels(levelsFor, firstPreset), levelIndex: null,
+        payouts: [], paidPlaces: null, prizePool: null, entries: null, format: null, pace: null, seatCount: null });
+      info.showTab('event');
+    }
     const prev = currentScreen;
     currentScreen = name;
     for (const [n, el] of Object.entries(screens)) {

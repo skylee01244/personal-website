@@ -284,7 +284,9 @@ export class HostSession extends Emitter {
   get hostPlayer() { return this.players.get('host'); }
 
   setHostName(name) {
-    this.hostPlayer.name = cleanName(name, 'Host');
+    const next = this._uniqueName(cleanName(name, 'Host'), this.hostPlayer);
+    if (next === this.hostPlayer.name) return;
+    this.hostPlayer.name = next;
     this._lobbyChanged();
   }
 
@@ -353,6 +355,11 @@ export class HostSession extends Emitter {
     if (this.closed) throw new Error('room closed');
     if (this.phase !== 'lobby') throw new Error(`cannot start from phase ${this.phase}`);
     const seatCount = Math.min(MAX_SEATS, Math.max(2, config.seatCount || 9));
+    // A guest can disappear between the host tapping Start and the lobby
+    // updating. Keep their reservation and respect a friends-only table.
+    if (config.botCount === 0 && this._lobbyHumans() < 2) {
+      throw new Error('Wait for a friend to connect or add an AI player.');
+    }
     for (const p of [...this.players.values()]) {
       if (!p.isHost && (!p.connected || p.role !== 'player')) { this._unbind(p); this.players.delete(p.id); }
     }
@@ -363,7 +370,12 @@ export class HostSession extends Emitter {
     const td = { ...(config.td || {}) };
     const cfg = { ...config, seatCount, botCount, td };
     td.seatCount = seatCount;
-    if ((cfg.format || td.mode) === 'sng') { cfg.fieldSize = humans + botCount; td.fieldSize = humans + botCount; }
+    if ((cfg.format || td.mode) === 'sng') {
+      cfg.fieldSize = td.fieldSize = humans + botCount;
+      // The room capacity is a limit. Sit the actual group around the whole
+      // rail, including the dedicated heads-up layout for two friends.
+      if (cfg.preset?.practice) cfg.seatCount = td.seatCount = cfg.fieldSize;
+    }
     const tt = config.turnTimer || {};
     if (Number.isFinite(tt.ms) && tt.ms >= 1) this.opts.turnMs = tt.ms;
     if (Number.isFinite(tt.bankMs) && tt.bankMs >= 0) this.opts.bankMs = tt.bankMs;
@@ -387,9 +399,9 @@ export class HostSession extends Emitter {
   controllerOptions(base = {}) {
     if (this.phase !== 'game') throw new Error('start() first');
     const host = this.hostPlayer;
-    const players = [{ id: host.id, name: host.name, kind: 'human', local: true }];
+    const players = [{ id: host.id, name: host.name, avatar: this.gameConfig.settings?.avatar, kind: 'human', local: true }];
     for (const p of this.players.values()) {
-      if (p.seatDriver) players.push({ id: p.id, name: p.name, kind: 'remote', driver: p.seatDriver, observer: p.observer });
+      if (p.seatDriver) players.push({ id: p.id, name: p.name, avatar: p.avatar, kind: 'remote', driver: p.seatDriver, observer: p.observer });
     }
     return {
       ...base,
@@ -420,6 +432,7 @@ export class HostSession extends Emitter {
       standings: (result.standings || []).map((s) => ({ id: s.id, name: s.name, place: s.place ?? null, payout: s.payout ?? null, stack: s.stack ?? 0, busted: !!s.busted })),
       handsPlayed: result.handsPlayed || 0,
       durationMs: result.durationMs || 0,
+      practice: !!result.practice,
       presetName: result.presetName || null,
       entries: result.entries ?? null,
       paidPlaces: result.paidPlaces ?? null,
@@ -535,7 +548,7 @@ export class HostSession extends Emitter {
       }
     } else if (this.phase === 'lobby') {
       if (this._lobbyHumans() >= this._seatLimit()) { this._reject(pc, 'full'); return; }
-      p = this._addPlayer({ name: this._uniqueName(cleanName(msg.name)), token: randomToken(), role: 'player' });
+      p = this._addPlayer({ avatar: msg.avatar, name: this._uniqueName(cleanName(msg.name)), token: randomToken(), role: 'player' });
     } else {
       if (!this.opts.allowSpectators || this._spectators() >= this.opts.maxSpectators) { this._reject(pc, 'started'); return; }
       p = this._addPlayer({ name: this._uniqueName(cleanName(msg.name)), token: randomToken(), role: 'spectator' });
@@ -651,9 +664,9 @@ export class HostSession extends Emitter {
   // Helpers
   // =============================================================================================
 
-  _addPlayer({ id = null, name, token = null, isHost = false, role = 'player' }) {
+  _addPlayer({ id = null, name, avatar, token = null, isHost = false, role = 'player' }) {
     const p = {
-      id: id || `p${++this._n}`, name, token, isHost, role, ready: false, connected: false, peerId: null,
+      id: id || `p${++this._n}`, name, avatar, token, isHost, role, ready: false, connected: false, peerId: null,
       seatDriver: null, observer: null, busted: false, kicked: false, joinedOnce: false, lastHeard: 0,
       awaitingSnapshot: false, chatRate: new TokenBucket({ ...CHAT_RATE, now: this.now }),
     };
@@ -667,8 +680,8 @@ export class HostSession extends Emitter {
     return null;
   }
 
-  _uniqueName(name) {
-    const taken = new Set([...this.players.values()].map((p) => p.name.toLowerCase()));
+  _uniqueName(name, except = null) {
+    const taken = new Set([...this.players.values()].filter(p => p !== except).map((p) => p.name.toLowerCase()));
     if (!taken.has(name.toLowerCase())) return name;
     for (let i = 2; i < 100; i++) {
       const sfx = ` ${i}`;

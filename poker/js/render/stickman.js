@@ -1,3 +1,5 @@
+import { cleanAvatar, TONES } from '../config/avatar.js';
+import { drawPortrait } from './portrait.js';
 // Procedural stick-figure players.
 //
 // Skeleton (all lengths in body units b = layout.u * seat.scale):
@@ -27,9 +29,6 @@ export function hashStr(s) {
   return h >>> 0;
 }
 
-const SKINS = ['#f6dfc4', '#eccaa6', '#ddb08a', '#c28f66', '#9b6a46', '#f3d2b5', '#e5bb94'];
-const HAIRS = ['#2a1d14', '#4a3020', '#6b4428', '#1c1c1f', '#8a6a3a', '#3b2a22'];
-const HATS = ['cap', 'beanie', 'headband', 'hair', 'cap', 'hair', 'beanie', 'cap'];
 
 /** Distinct accent colour per player id (golden-angle hue spacing on the hash). */
 export function accentFor(id) {
@@ -37,8 +36,8 @@ export function accentFor(id) {
   const hue = Math.round(((h % 360) * 137.508) % 360);
   return {
     hue,
-    main: `hsl(${hue} 72% 52%)`,
-    dark: `hsl(${hue} 64% 32%)`,
+    main: `hsl(${hue} 43% 44%)`,
+    dark: `hsl(${hue} 51% 26%)`,
     light: `hsl(${hue} 85% 72%)`,
   };
 }
@@ -116,10 +115,13 @@ export class Stickman {
       this.id = id;
       this.seed = hashStr(id);
       this.accent = accentFor(id);
-      this.skin = SKINS[(this.seed >>> 3) % SKINS.length];
-      this.hair = HAIRS[(this.seed >>> 7) % HAIRS.length];
-      this.hat = HATS[(this.seed >>> 11) % HATS.length];
     }
+    const seed = Number.isInteger(info.avatar?.seed) ? info.avatar.seed : this.seed;
+    this.avatar = cleanAvatar(info.avatar?.face ? info.avatar : {
+      tone: (seed >>> 3) % 6, color: (seed >>> 7) % 5, cut: (seed >>> 11) % 7,
+      face: seed & 1 ? 'female' : 'male',
+    });
+    this.skin = TONES[this.avatar.tone];
     this.name = info.name || '';
     this.profile = info.profile || null;
     this.kind = info.kind || 'bot';
@@ -319,7 +321,7 @@ export class Stickman {
     for (let i = 0; i < 2; i++) {
       const k = sk.knee[i], f = sk.foot[i];
       ctx.strokeStyle = INK;
-      ctx.lineWidth = 0.34 * b;
+      ctx.lineWidth = 0.44 * b;
       ctx.beginPath(); ctx.moveTo(hip.x, hip.y); ctx.lineTo(k.x, k.y); ctx.lineTo(f.x, f.y); ctx.stroke();
       ctx.strokeStyle = i === 0 ? '#3d4250' : '#4a5060'; // trousers
       ctx.lineWidth = 0.22 * b;
@@ -359,7 +361,7 @@ export class Stickman {
     this._drawShirtDetail(ctx);
     // neck (one stroke; the head outline caps it)
     ctx.strokeStyle = this.skin;
-    ctx.lineWidth = 0.18 * b;
+    ctx.lineWidth = 0.32 * b;
     ctx.beginPath();
     ctx.moveTo(sk.sh.x, sk.sh.y);
     ctx.lineTo(sk.head.x, sk.head.y + sk.headR * 0.8);
@@ -385,148 +387,10 @@ export class Stickman {
   }
 
   _drawHead(ctx) {
-    const sk = this.sk, b = sk.b, h = sk.head, r = sk.headR;
-    // head
-    ctx.fillStyle = this.skin;
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 0.09 * b;
-    ctx.beginPath();
-    ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    this._drawHair(ctx);
-    if (sk.view !== 'back') this._drawFace(ctx);
-    else {
-      // ears
-      ctx.fillStyle = this.skin;
-      ctx.beginPath();
-      ctx.arc(h.x - r * 0.98, h.y + r * 0.05, r * 0.2, 0, Math.PI * 2);
-      ctx.arc(h.x + r * 0.98, h.y + r * 0.05, r * 0.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    this._drawHat(ctx);
+    const { head, headR, view, facing } = this.sk;
+    drawPortrait(ctx, this.avatar, head.x, head.y, headR, view, facing, this);
   }
 
-  _drawHair(ctx) {
-    if (this.hat !== 'hair' && this.hat !== 'headband') return;
-    const sk = this.sk, h = sk.head, r = sk.headR;
-    ctx.fillStyle = this.hair;
-    ctx.beginPath();
-    if (sk.view === 'back') {
-      ctx.arc(h.x, h.y, r * 0.98, Math.PI * 0.92, Math.PI * 2.08);
-      ctx.quadraticCurveTo(h.x, h.y + r * 0.55, h.x - r * 0.98, h.y + r * 0.12);
-    } else if (sk.view === 'side') {
-      const f = sk.facing;
-      ctx.arc(h.x, h.y, r * 1.02, f > 0 ? Math.PI * 0.95 : Math.PI * 1.55, f > 0 ? Math.PI * 1.45 + 0.6 : Math.PI * 2.05);
-      ctx.lineTo(h.x - f * r * 0.2, h.y - r * 0.2);
-    } else {
-      ctx.arc(h.x, h.y, r * 1.02, Math.PI * 1.02, Math.PI * 1.98);
-      ctx.quadraticCurveTo(h.x + r * 0.3, h.y - r * 0.45, h.x - r * 0.2, h.y - r * 0.6);
-      ctx.quadraticCurveTo(h.x - r * 0.6, h.y - r * 0.45, h.x - r * 1.0, h.y - r * 0.1);
-    }
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  _drawFace(ctx) {
-    const sk = this.sk, b = sk.b, h = sk.head, r = sk.headR;
-    const lookX = (this.look + this._lookT) * r * 0.16;
-    const down = this.lookDown * r * 0.12;
-    const blink = this._blink > 0;
-    const eyeR = r * (0.12 + this.shock * 0.06);
-    ctx.fillStyle = INK;
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = Math.max(0.8, 0.07 * b);
-    const eyes = sk.view === 'side' ? [h.x + sk.facing * r * 0.42] : [h.x - r * 0.36 + lookX, h.x + r * 0.36 + lookX];
-    const ey = h.y - r * 0.02 + down;
-    if (this.shades) {
-      ctx.fillStyle = '#111';
-      for (const ex of eyes) {
-        ctx.beginPath();
-        ctx.ellipse(ex, ey, r * 0.3, r * 0.2, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      if (eyes.length === 2) {
-        ctx.beginPath(); ctx.moveTo(eyes[0] + r * 0.25, ey - r * 0.05); ctx.lineTo(eyes[1] - r * 0.25, ey - r * 0.05); ctx.stroke();
-      }
-      ctx.fillStyle = 'rgba(255,255,255,0.6)';
-      for (const ex of eyes) { ctx.beginPath(); ctx.arc(ex - r * 0.1, ey - r * 0.07, r * 0.05, 0, Math.PI * 2); ctx.fill(); }
-    } else {
-      ctx.beginPath();
-      for (const ex of eyes) {
-        if (blink) { ctx.moveTo(ex - eyeR, ey); ctx.lineTo(ex + eyeR, ey); }
-        else { ctx.moveTo(ex + eyeR, ey); ctx.arc(ex, ey, eyeR, 0, Math.PI * 2); }
-      }
-      if (blink) ctx.stroke(); else ctx.fill();
-    }
-    // mouth
-    const mx = sk.view === 'side' ? h.x + sk.facing * r * 0.45 : h.x + lookX * 0.6;
-    const my = h.y + r * 0.42 + down * 0.5;
-    ctx.beginPath();
-    if (this.cheer > 0.3 || this.shock > 0.5) {
-      ctx.fillStyle = '#5a1a1a';
-      ctx.ellipse(mx, my, r * 0.2, r * 0.16 * (0.6 + this.cheer * 0.5), 0, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (this.slump > 0.3) {
-      ctx.arc(mx, my + r * 0.16, r * 0.2, Math.PI * 1.2, Math.PI * 1.8);
-      ctx.stroke();
-    } else {
-      ctx.arc(mx, my - r * 0.12, r * 0.2, Math.PI * 0.2, Math.PI * 0.8);
-      ctx.stroke();
-    }
-  }
-
-  _drawHat(ctx) {
-    const sk = this.sk, b = sk.b, h = sk.head, r = sk.headR;
-    const A = this.accent;
-    if (this.hat === 'cap') {
-      ctx.fillStyle = A.dark;
-      ctx.beginPath();
-      ctx.arc(h.x, h.y - r * 0.08, r * 1.04, Math.PI, Math.PI * 2);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = A.main;
-      ctx.beginPath();
-      ctx.arc(h.x, h.y - r * 0.12, r * 0.96, Math.PI * 1.04, Math.PI * 1.96);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = A.dark;
-      if (sk.view === 'front') {
-        ctx.beginPath();
-        ctx.ellipse(h.x, h.y - r * 0.1, r * 1.15, r * 0.22, 0, 0, Math.PI);
-        ctx.fill();
-      } else if (sk.view === 'side') {
-        const f = sk.facing;
-        ctx.beginPath();
-        ctx.ellipse(h.x + f * r * 0.95, h.y - r * 0.12, r * 0.72, r * 0.15, 0, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillRect(h.x - r * 0.25, h.y - r * 0.14, r * 0.5, r * 0.12);
-      }
-      ctx.fillStyle = A.light;
-      ctx.beginPath(); ctx.arc(h.x, h.y - r * 1.1, r * 0.12, 0, Math.PI * 2); ctx.fill();
-    } else if (this.hat === 'beanie') {
-      ctx.fillStyle = A.main;
-      ctx.beginPath();
-      ctx.arc(h.x, h.y - r * 0.05, r * 1.06, Math.PI * 1.0, Math.PI * 2);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = A.dark;
-      ctx.fillRect(h.x - r * 1.08, h.y - r * 0.28, r * 2.16, r * 0.32);
-      ctx.fillStyle = A.light;
-      ctx.beginPath(); ctx.arc(h.x, h.y - r * 1.15, r * 0.26, 0, Math.PI * 2); ctx.fill();
-    } else if (this.hat === 'headband') {
-      ctx.strokeStyle = A.main;
-      ctx.lineWidth = r * 0.3;
-      ctx.lineCap = 'butt';
-      ctx.beginPath();
-      ctx.arc(h.x, h.y + r * 0.1, r * 0.98, Math.PI * 1.12, Math.PI * 1.88);
-      ctx.stroke();
-      ctx.lineCap = 'round';
-    }
-  }
-
-  /** Arms + hands. Drawn after the felt objects so hands rest on chips and cards. */
   drawArms(ctx) {
     const sk = this.sk, b = sk.b;
     const a = this.alpha * (1 - 0.45 * this.dim);
@@ -548,15 +412,15 @@ export class Stickman {
     ctx.moveTo(s0.x, s0.y); ctx.lineTo(A0.ex, A0.ey); ctx.lineTo(A0.hx, A0.hy);
     ctx.moveTo(s1.x, s1.y); ctx.lineTo(A1.ex, A1.ey); ctx.lineTo(A1.hx, A1.hy);
     ctx.strokeStyle = INK;
-    ctx.lineWidth = 0.32 * b;
+    ctx.lineWidth = 0.36 * b;
     ctx.stroke();
     ctx.strokeStyle = this.skin;
-    ctx.lineWidth = 0.18 * b;
+    ctx.lineWidth = 0.27 * b;
     ctx.stroke();
-    // short sleeves
+    const sleeve = this.kind === "dealer" ? .94 : .55;
     ctx.beginPath();
-    ctx.moveTo(s0.x, s0.y); ctx.lineTo(lerp(s0.x, A0.ex, 0.42), lerp(s0.y, A0.ey, 0.42));
-    ctx.moveTo(s1.x, s1.y); ctx.lineTo(lerp(s1.x, A1.ex, 0.42), lerp(s1.y, A1.ey, 0.42));
+    ctx.moveTo(s0.x, s0.y); ctx.lineTo(lerp(s0.x, A0.ex, sleeve), lerp(s0.y, A0.ey, sleeve));
+    ctx.moveTo(s1.x, s1.y); ctx.lineTo(lerp(s1.x, A1.ex, sleeve), lerp(s1.y, A1.ey, sleeve));
     ctx.strokeStyle = this._shirtColors().fill;
     ctx.lineWidth = 0.34 * b;
     ctx.stroke();

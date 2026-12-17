@@ -1,3 +1,4 @@
+import { practicePresets } from '../config/practice.js';
 // FALLBACK / MOCK ONLY. The real presets live in js/config/structures.js (ENGINE owner).
 // This is a verbatim copy of main:js/config/structures.js (engine commit e69c4f1, merged in e87bb99) with the
 // exports renamed, used:
@@ -105,6 +106,7 @@ const BASE = {
  *   payoutPercents (SNG), ladder (optional override of BLIND_LADDER).
  */
 export const FALLBACK_PRESETS = {
+  ...practicePresets(FALLBACK_BLIND_LADDER),
   'sc-day1': {
     ...BASE,
     id: 'sc-day1',
@@ -261,7 +263,7 @@ export const FALLBACK_PRESETS = {
 };
 
 /** Preset ids in display order. */
-export const FALLBACK_PRESET_ORDER = ['sc-day1', 'sc-turbo', 'sc-final', 'main-day1', 'main-turbo', 'main-day2', 'mini-main', 'sng-9'];
+export const FALLBACK_PRESET_ORDER = ['home-game', 'short-stack', 'main-practice', 'sc-day1', 'sc-turbo', 'sc-final', 'main-day1', 'main-turbo', 'main-day2', 'mini-main', 'sng-9'];
 
 /** Look up a preset by id (or return the object if one is passed). */
 function getPreset(idOrPreset) {

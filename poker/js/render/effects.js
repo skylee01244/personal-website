@@ -152,8 +152,8 @@ export class Plates {
       c.shadowOffsetY = 1.5 * this.dpr;
       rr(c, 0, 0, w, h, r);
       const g = c.createLinearGradient(0, 0, 0, h);
-      g.addColorStop(0, info.hero ? 'rgba(42,38,24,0.96)' : 'rgba(30,34,40,0.95)');
-      g.addColorStop(1, info.hero ? 'rgba(20,18,10,0.96)' : 'rgba(12,14,18,0.95)');
+      g.addColorStop(0, info.hero ? 'rgba(42,38,24,0.96)' : 'rgba(22,49,44,0.98)');
+      g.addColorStop(1, info.hero ? 'rgba(20,18,10,0.96)' : 'rgba(9,29,25,0.98)');
       c.fillStyle = g;
       c.fill();
       c.shadowColor = 'transparent';
@@ -172,10 +172,10 @@ export class Plates {
       c.textBaseline = 'middle';
       // fonts follow the plate height, so plates scaled up for short-handed tables (owner item C) get bigger text
       c.fillStyle = '#ffffff';
-      c.font = `700 ${Math.max(10, Math.round(h * 0.47))}px ${FONT}`;
+      c.font = `700 ${Math.max(10, Math.round(h * 0.405))}px ${FONT}`;
       c.fillText(ellipsize(c, info.name, w - h * 0.5), fx, h * 0.3);
       c.fillStyle = info.hero ? '#ffe08a' : '#9fe0b0';
-      c.font = `800 ${Math.max(10, Math.round(h * 0.515))}px ${FONT}`;
+      c.font = `700 ${Math.max(10, Math.round(h * 0.45))}px ${FONT}`;
       c.fillText(ellipsize(c, info.line2, w - h * 0.4), fx, h * 0.71);
     }
     s = { canvas: cv, w: w + pad * 2, h: h + pad * 2 };
@@ -474,7 +474,9 @@ function easeOutBack(t) { const s = 1.70158; const u = t - 1; return u * u * ((s
 export function drawTurnRing(ctx, x, y, r, frac, t) {
   const pulse = 0.5 + 0.5 * Math.sin(t * 5);
   const g = ctx.createRadialGradient(x, y, r * 0.4, x, y, r * 1.9);
-  g.addColorStop(0, `rgba(255,220,90,${(0.32 + 0.18 * pulse).toFixed(3)})`);
+  g.addColorStop(0, 'rgba(255,220,90,0)');
+  g.addColorStop(.4, 'rgba(255,220,90,0)');
+  g.addColorStop(.58, `rgba(255,220,90,${(0.28 + 0.16 * pulse).toFixed(3)})`);
   g.addColorStop(1, 'rgba(255,220,90,0)');
   ctx.fillStyle = g;
   ctx.beginPath();

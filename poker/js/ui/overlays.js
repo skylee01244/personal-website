@@ -314,8 +314,8 @@ export class Overlays {
         h('p', { class: 'results__lead' }, won ? 'You won the tournament!' : 'You finished'),
         h('div', { class: 'results__place' }, ordinal(r.place), h('span', { class: 'results__of' }, ` of ${chips(r.entries)}`)),
         h('div', { class: `results__payout${cashed ? '' : ' is-none'}` },
-          cashed ? [h('span', { class: 'results__payk' }, 'Payout'), h('b', null, krw(r.payoutKRW))]
-            : [h('b', null, 'No cash this time'),
+          cashed ? [h('span', { class: 'results__payk' }, 'Payout'), h('b', null, r.practice ? chips(r.payoutKRW) + ' pts' : krw(r.payoutKRW))]
+            : [h('b', null, r.practice ? 'No points this time' : 'No cash this time'),
               Number.isFinite(r.placesFromMoney) && r.placesFromMoney > 0 ? h('span', { class: 'results__payk' }, `${plural(r.placesFromMoney, 'place')} from the money`) : null]),
         h('dl', { class: 'results__stats' }, stats.map(([k, v]) => h('div', { class: 'results__stat' }, h('dt', null, k), h('dd', null, v)))),
         h('div', { class: 'modal__actions modal__actions--stack' },

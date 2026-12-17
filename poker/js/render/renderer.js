@@ -15,6 +15,7 @@ import {
   computeLayout, potSpots, cardSlots, occupancyScale, plateRect, rectsOverlap,
   tableCards, placeHandPills, placeBetLabels, placePotLabels, placeFloater, placeBadge,
 } from './layout.js';
+import { withStackSlots, fitPile } from './pile-layout.js';
 import { ChipArt, visualGroups, minDenomFor, discList, fmtAmount } from './chips.js';
 import { CardArt } from './cards.js';
 import { Stickman } from './stickman.js';
@@ -263,7 +264,7 @@ export class TableRenderer {
 
   /** Seat geometry + size-dependent sprite caches (no static layer: the table does not change with the scale). */
   _layout() {
-    this.L = computeLayout(this._W, this._H, this.n, this.hero, { scale: this._scaleCur || 1, occupied: this._occupiedSeats() });
+    this.L = withStackSlots(computeLayout(this._W, this._H, this.n, this.hero, { scale: this._scaleCur || 1, occupied: this._occupiedSeats() }));
     this.chipArt.configure(this.L.chipR, this.dpr);
     this.cardArt.configure(this.dpr, this.opts.fourColor);
     this.cardArt.clear();
@@ -445,8 +446,9 @@ export class TableRenderer {
     sv.name = p.name || sv.name || 'Player';
     sv.profile = p.profile || sv.profile || null;
     sv.kind = p.kind || sv.kind || 'bot';
-    if (!sv.man || sv.man.id !== sv.id) sv.man = new Stickman({ id: sv.id, name: sv.name, profile: sv.profile, kind: sv.kind });
-    else sv.man.setInfo({ id: sv.id, name: sv.name, profile: sv.profile, kind: sv.kind });
+    const info = { id: sv.id, name: sv.name, profile: sv.profile, kind: sv.kind, avatar: p.avatar };
+    if (!sv.man || sv.man.id !== sv.id) sv.man = new Stickman(info);
+    else sv.man.setInfo(info);
     sv.man.walk = null; sv.man.stand = 0; sv.man.alpha = 1;
     sv.plateAlpha = 1;
   }
@@ -504,7 +506,7 @@ export class TableRenderer {
     const key = sv.dStack + '|' + this.bb + '|' + this._artGen;
     if (sv.pileKey !== key) {
       sv.pileKey = key;
-      sv.pileSprite = this.chipArt.pile(visualGroups(sv.dStack, this.bb, this.minD), 'stack', sv.seat);
+      sv.pileSprite = fitPile(this.chipArt.pile(visualGroups(sv.dStack, this.bb, this.minD), 'stack', sv.seat), this.L, this.L.seats[sv.seat], false);
     }
     return sv.pileSprite;
   }
@@ -514,7 +516,7 @@ export class TableRenderer {
     const key = sv.dBet + '|' + this.bb + '|' + this._artGen;
     if (sv.betKey !== key) {
       sv.betKey = key;
-      sv.betSprite = this.chipArt.pile(visualGroups(sv.dBet, this.bb, this.minD, true), 'bet', sv.seat + 20);
+      sv.betSprite = fitPile(this.chipArt.pile(visualGroups(sv.dBet, this.bb, this.minD, true), 'bet', sv.seat + 20), this.L, this.L.seats[sv.seat], true);
     }
     return sv.betSprite;
   }
@@ -715,7 +717,7 @@ export class TableRenderer {
       listed.add(p.seat);
       const sv = this.seats[p.seat];
       if (!sv.occ || sv.id !== String(p.id)) this._occupy(sv, p);
-      else { sv.name = p.name || sv.name; if (sv.man) sv.man.setInfo({ id: sv.id, name: sv.name, profile: sv.profile, kind: sv.kind }); }
+      else { sv.name = p.name || sv.name; if (sv.man) sv.man.name = sv.name; }
       sv.stack = p.stack; sv.dStack = p.stack;
     }
     for (const sv of this.seats) {
@@ -1607,7 +1609,7 @@ export class TableRenderer {
     if (!this.seats[s]) return;
     const sv = this.seats[s];
     this._resetHandVisuals(sv);
-    this._occupy(sv, { id: p.id, name: p.name, profile: p.profile, kind: p.kind });
+    this._occupy(sv, p);
     sv.stack = p.stack || 0; sv.dStack = sv.stack; sv.bet = 0; sv.dBet = 0;
     sv.folded = false; sv.allIn = false; sv.busted = false; sv.hasCards = false; sv.cards = null;
     // one player more: the seats shrink back while the newcomer walks in (owner item C)

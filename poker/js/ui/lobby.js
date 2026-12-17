@@ -1,3 +1,4 @@
+import { identity, profileButton } from './profile.js';
 // Lobby screens: home (the "All In" start screen), single-player setup, host lobby, join screen.
 // Presets are INJECTED (they come from js/config/structures.js, owned by the engine).
 import { h, Emitter, setChildren, loadJSON, saveJSON, copyText } from './dom.js';
@@ -22,7 +23,7 @@ export const STYLE_WEIGHTS = Object.freeze({
 
 /** Hands per level for the "Fast" pace. */
 export const FAST_HANDS_PER_LEVEL = 5;
-export const SEAT_OPTIONS = [6, 8, 9, 10];
+export const SEAT_OPTIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10];
 /** Host lobby: online turn timer and time bank choices (ms). */
 export const TURN_TIMER_OPTIONS = [15000, 30000, 45000, 60000];
 export const TIME_BANK_OPTIONS = [0, 30000, 60000, 120000];
@@ -70,7 +71,7 @@ export function estimatePool(preset, fieldSize) {
   const entries = entriesFor(preset, fieldSize);
   const rake = Number.isFinite(preset?.rake) ? preset.rake : 0.15;
   const paidFraction = Number.isFinite(preset?.paidFraction) ? preset.paidFraction : 0.15;
-  const pool = Math.max(preset?.gtdKRW || 0, Math.floor((entries * (preset?.buyInKRW || 0) * (1 - rake)) / 1000) * 1000);
+  const pool = Math.max(preset?.gtdKRW || 0, Math.floor((entries * (preset?.entryPoints ?? preset?.buyInKRW ?? 0) * (1 - rake)) / 1000) * 1000);
   const paid = isSngPreset(preset) ? (preset.payoutPercents?.length || 3) : Math.max(1, Math.round(entries * paidFraction));
   return { pool, paid, entries };
 }
@@ -149,26 +150,26 @@ class GameOptions extends Emitter {
   }
 
   _build() {
-    this.presetGroup = h('div', { class: 'presets', role: 'radiogroup', 'aria-label': 'Tournament preset' });
+    this.presetGroup = h('div', { class: 'formats', role: 'radiogroup', 'aria-label': 'Tournament preset' });
     this.presetGroup.addEventListener('keydown', (e) => {
       const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
       if (!(e.key in keys)) return;
       e.preventDefault();
       const i = this.presets.findIndex((p) => p.id === this.v.presetId);
       const next = this.presets[(i + keys[e.key] + this.presets.length) % this.presets.length];
-      if (next) { this._choosePreset(next.id); this.presetGroup.querySelector(`[data-id="${next.id}"]`)?.focus(); }
+      if (next) { this._choosePreset(next.id); this.presetSection.querySelector(`[data-id="${next.id}"]`)?.focus(); }
     });
     this._renderPresets();
 
     this.seats = segmented({
-      name: 'Players per table', value: this.v.seatCount,
-      options: SEAT_OPTIONS.map((n) => ({ value: n, label: String(n), sub: n === 9 ? 'full ring' : n === 6 ? '6-max' : '' })),
-      onChange: (v) => this._set({ seatCount: v }),
+      name: 'Players per table', value: this.v.seatCount, cls: 'seat-count',
+      options: SEAT_OPTIONS.map(n => ({ value: n, label: String(n) })),
+      onChange: v => this._set({ seatCount: v }),
     });
     this.format = segmented({
       name: 'Format', value: this.v.format,
       options: [
-        { value: 'mtt', label: 'MTT simulation', sub: 'Full field, refills, bubble' },
+        { value: 'mtt', label: 'Tournament', sub: 'Multiple tables' },
         { value: 'sng', label: 'Sit & Go', sub: 'One table only' },
       ],
       onChange: (v) => this._set({ format: v }),
@@ -195,18 +196,20 @@ class GameOptions extends Emitter {
     });
     this.style = segmented({
       name: 'Table style', value: this.v.style, cls: 'seg--wrap',
-      options: [{ value: 'mixed', label: 'Mixed' }, { value: 'tight', label: 'Tight' }, { value: 'loose', label: 'Loose' }, { value: 'aggressive', label: 'Aggro', title: 'Aggressive' }],
+      options: [{ value: 'mixed', label: 'Mixed' }, { value: 'tight', label: 'Tight' }, { value: 'loose', label: 'Loose' }, { value: 'aggressive', label: 'Aggressive', title: 'Aggressive' }],
       onChange: (v) => this._set({ style: v }),
     });
 
     this.presetSection = h('section', { class: 'card-sec' },
-      h('h3', { class: 'card-sec__title' }, 'Event'),
+      h('h3', { class: 'card-sec__title' }, 'Choose a game'),
       this.presetGroup);
+    this.seatHint = h('span');
+    this.levelHint = h('p', { class: 'field__note' });
     this.tableSection = h('section', { class: 'card-sec' },
       h('h3', { class: 'card-sec__title' }, 'Table & format'),
-      field('Players per table', this.seats, { hint: 'live default: 9' }),
+      field('Seats', this.seats, { hint: this.seatHint }),
       field('Format', this.format),
-      this.fieldRow);
+      this.fieldRow, this.levelHint);
     this.paceSection = h('section', { class: 'card-sec' },
       h('h3', { class: 'card-sec__title' }, 'Pace'),
       this.pace, this.paceNote);
@@ -230,6 +233,16 @@ class GameOptions extends Emitter {
 
   _renderPresets() {
     const cards = this.presets.map((p) => {
+      if (p.practice) {
+        const on = p.id === this.v.presetId;
+        const desc = p.mode === 'mtt' ? '300 BB · Simulated field' : p.id === 'short-stack' ? '20 BB · Fast levels' : '100 BB · One table';
+        return h('button', {
+          type: 'button', class: 'preset format' + (on ? ' is-on' : ''), role: 'radio',
+          'aria-checked': String(on), tabindex: on ? '0' : '-1', dataset: { id: p.id }, onclick: () => this._choosePreset(p.id),
+        }, h('span', { class: 'format__icon', html: iconSvg(p.mode === 'mtt' ? 'trophy' : p.id === 'short-stack' ? 'history' : 'spade') }),
+        h('span', null, h('b', null, p.name), h('small', null, desc)),
+        h('span', { class: 'preset__check', 'aria-hidden': 'true', html: iconSvg('check', { size: 16 }) }));
+      }
       const b = presetBadge(p);
       const e = p.estimated || {};
       const estList = estimatedList(p);
@@ -255,16 +268,23 @@ class GameOptions extends Emitter {
       h('span', { class: 'preset__check', 'aria-hidden': 'true', html: iconSvg('check', { size: 16 }) }));
     });
     if (!cards.length) cards.push(h('p', { class: 'empty' }, 'No tournament presets available.'));
-    this.presetGroup.replaceChildren(...cards);
+    const quick = cards.filter(c => c.classList.contains('format'));
+    const other = cards.filter(c => !quick.includes(c));
+    this.more = h('details', { class: 'formats__more', open: !this.preset?.practice, hidden: !other.length },
+      h('summary', null, 'More tournaments'), h('div', { class: 'presets' }, other));
+    this.presetGroup.replaceChildren(h('div', { class: 'formats__quick' }, quick), this.more);
   }
 
   _choosePreset(id) {
     const p = this.presets.find((x) => x.id === id);
     if (!p) return;
+    if (id === this.v.presetId) return;
     const patch = { presetId: id, seatCount: SEAT_OPTIONS.includes(p.seatsPerTable) ? p.seatsPerTable : 9 };
-    if (isSngPreset(p)) patch.format = 'sng';
+    if (!p.practice) this.more.open = true;
+    if (p.practice) patch.format = p.mode;
+    else if (isSngPreset(p)) patch.format = 'sng';
     else if (this.variant !== 'host' && this.v.format === 'sng' && isSngPreset(this.preset)) patch.format = 'mtt';
-    if (this.variant !== 'host' || this.preset?.survivorRate || p.survivorRate) patch.fieldSize = p.defaultFieldSize || this.v.fieldSize;
+    if (p.practice || this.variant !== 'host' || this.preset?.practice || this.preset?.survivorRate || p.survivorRate) patch.fieldSize = p.defaultFieldSize || this.v.fieldSize;
     this._set(patch);
     for (const c of this.presetGroup.querySelectorAll('.preset')) {
       const on = c.dataset.id === id;
@@ -277,6 +297,11 @@ class GameOptions extends Emitter {
   _refresh() {
     const p = this.preset;
     this.seats.setValue(this.v.seatCount);
+    this.levelHint.hidden = !p?.practice;
+    if (p?.practice) this.levelHint.textContent = chips(p.startingStack) + ' chips per player · Blinds start at 100/200'
+      + (p.id === 'main-practice' ? '. Unofficial practice based on the 2025 WSOP opener.' : '.');
+    this.seatHint.textContent = this.variant === 'host' ? 'Room capacity' : this.v.seatCount === 2 ? 'Heads-up · 1 AI' : (this.v.seatCount - 1) + ' AI opponents';
+    this.format.closest('.field').hidden = !!p?.practice && isSngPreset(p);
     this.format.setValue(this.v.format);
     this.field.setValue(this.v.fieldSize);
     const paces = this._paceOptions();
@@ -290,13 +315,13 @@ class GameOptions extends Emitter {
       const day2 = !!p.survivorRate;
       this.fieldLabel.textContent = day2 ? 'Players left' : 'Field size';
       this.fieldLabelHint.textContent = day2 ? `of ≈ ${chips(entries)} entries` : 'total entries';
-      this.fieldHint.textContent = pool > 0 ? `≈ ${plural(paid, 'place')} paid · prize pool ≈ ${krwCompact(pool)} (est.)` : `≈ ${plural(paid, 'place')} paid (est.)`;
+      this.fieldHint.textContent = p.practice ? 'Simulated field · ' + paid + ' places earn points' : pool > 0 ? `≈ ${plural(paid, 'place')} paid · prize pool ≈ ${krwCompact(pool)} (est.)` : `≈ ${plural(paid, 'place')} paid (est.)`;
     }
     const lm = p?.levelMinutes || 20;
     this.paceNote.textContent = {
-      live: `About 30 hands an hour, like a live full-ring table: a ${lm}-minute level lasts ${liveHandsPerLevel(lm)} hands, so you see exactly as many hands per level as you would at a live tournament.`,
-      fast: `Levels go up every ${FAST_HANDS_PER_LEVEL} hands: the whole structure in one sitting.`,
-      clock: `Levels last ${lm} real minutes. Breaks are real too (you can skip them).`,
+      live: 'Blinds increase every ' + liveHandsPerLevel(lm) + ' hands.',
+      fast: 'Blinds increase every five hands.',
+      clock: 'Blinds increase every ' + lm + ' minutes.',
     }[this.v.paceMode];
   }
 
@@ -382,14 +407,6 @@ export class Lobby extends Emitter {
     this.emit('mode', mode);
   }
 
-  /**
-   * The start screen (change 0017): the "All In" name, a fanned A♠ K♥ over two chip stacks, a short welcome and
-   * three plain choices. "Play solo" is the one primary action; "Host a table" and "Join a table" sit side by
-   * side under it. A saved tournament adds the "Resume tournament" card on top (setResume), which then takes the
-   * primary (gold) style and "Play solo" steps down to the quiet style. The festival facts and the Day 1A
-   * countdown live in the Tournament info panel (js/ui/info.js), behind the top-left button.
-   * The data-mode values (single, host, join, resume) and the _chooseMode flow are unchanged: e2e tests use them.
-   */
   _buildHome() {
     const mode = (id, ico, title, sub, cls) => h('button', {
       type: 'button', class: `mode ${cls}`, dataset: { mode: id }, onclick: () => this._chooseMode(id),
@@ -403,8 +420,9 @@ export class Lobby extends Emitter {
 
     this.homeEl = h('div', { class: 'home' },
       h('header', { class: 'home__top' },
+        profileButton(this.settings),
         h('button', {
-          type: 'button', class: 'home__info', title: 'Blind structures, payouts and the live event',
+          type: 'button', class: 'home__info', 'aria-label': 'Tournament info', title: 'Blinds and payouts',
           html: `${iconSvg('info', { size: 18 })}<span>Tournament info</span>`, onclick: () => this._openPanel('info'),
         }),
         h('button', { type: 'button', class: 'icon-btn home__settings', 'aria-label': 'Settings', title: 'Settings', html: iconSvg('settings'), onclick: () => this._openPanel('settings') })),
@@ -414,14 +432,13 @@ export class Lobby extends Emitter {
           h('span', { class: 'home__name' }, APP_NAME),
           ' ', // read as "All In Texas Hold’em", not "All InTexas…" (the flex layout ignores the space)
           h('span', { class: 'home__kind' }, APP_KIND)),
-        h('p', { class: 'home__welcome' }, 'Pull up a seat.'),
-        h('p', { class: 'home__tagline' }, 'Play a tournament against bots, or open a private table for friends.')),
+        h('p', { class: 'home__tagline' }, 'Play with friends or take on the AI.')),
       h('nav', { class: 'modes', 'aria-label': 'Choose how to play' },
         this.resumeEl,
-        mode('single', 'spade', 'Play solo', 'A tournament against bots', 'mode--primary mode--play'),
-        h('div', { class: 'modes__pair' },
-          mode('host', 'users', 'Host a table', 'Friends and bots', 'mode--tile'),
-          mode('join', 'join', 'Join a table', 'With a room code', 'mode--tile'))));
+        mode('single', 'bot', 'Play solo', 'Choose your AI opponents', 'mode--primary mode--play'),
+        mode('host', 'users', 'Host a table', 'Invite friends by link', 'mode--tile'),
+        mode('join', 'join', 'Join a table', 'Enter a room code', 'mode--tile')),
+      h('p', { class: 'home__foot' }, 'Play money only', h('span', { 'aria-hidden': 'true' }, '◆'), 'No account needed'));
     setChildren(this.screens.home, h('div', { class: 'screen__scroll' }, this.homeEl));
   }
 
@@ -469,9 +486,9 @@ export class Lobby extends Emitter {
 
   _buildSingle() {
     const opts = new GameOptions({ presets: this.presets, saved: this.saved.single, variant: 'single' });
-    const name = h('input', { class: 'input', id: 'setup-name', maxlength: '16', autocomplete: 'nickname', placeholder: 'Hero', enterkeyhint: 'done', spellcheck: 'false' });
+    const name = h('input', { class: 'input', id: 'setup-name', maxlength: '16', autocomplete: 'nickname', placeholder: 'Player', enterkeyhint: 'done', spellcheck: 'false' });
     const summary = h('p', { class: 'foot__summary' });
-    const start = h('button', { type: 'button', class: 'btn btn--gold btn--lg foot__go' }, h('span', { html: iconSvg('spade', { size: 18 }) }), 'Start tournament');
+    const start = h('button', { type: 'button', class: 'btn btn--gold btn--lg foot__go' }, h('span', { html: iconSvg('spade', { size: 18 }) }), 'Start game');
     const updateSummary = () => {
       setChildren(summary, h('b', null, opts.preset ? presetShortName(opts.preset) : 'Choose an event'), h('span', null, opts.details()));
       start.disabled = !opts.preset;
@@ -490,7 +507,7 @@ export class Lobby extends Emitter {
     };
     start.addEventListener('click', () => {
       if (!opts.preset) return;
-      const playerName = (name.value.trim() || 'Hero').slice(0, 16);
+      const playerName = (name.value.trim() || 'Player').slice(0, 16);
       this.settings.set({ playerName });
       this.saved.single = opts.value;
       saveJSON(SETUP_KEY, this.saved);
@@ -502,16 +519,15 @@ export class Lobby extends Emitter {
     });
 
     const you = h('section', { class: 'card-sec' },
-      h('h3', { class: 'card-sec__title' }, 'You'),
-      field(h('label', { for: 'setup-name' }, 'Your name'), name));
+      field(h('label', { for: 'setup-name' }, 'Your name'), identity(this.settings, name)));
     const display = h('section', { class: 'card-sec card-sec--form' },
       renderSettingsForm(this.settings, { groups: ['display', 'aids'] }));
 
     setChildren(this.screens.setup,
       topbar('New tournament', back),
       h('div', { class: 'screen__scroll' }, h('div', { class: 'screen__inner setup' },
-        opts.presetSection,
-        h('div', { class: 'setup__grid' }, opts.tableSection, opts.paceSection, opts.botSection, you, display))),
+        you, opts.presetSection,
+        h('div', { class: 'setup__grid' }, opts.tableSection, opts.botSection, opts.paceSection, display))),
       h('footer', { class: 'screen__foot' }, summary, start));
     this._single = { opts, name, start };
   }
@@ -530,6 +546,7 @@ export class Lobby extends Emitter {
     const H = this._host;
     H.handlers = handlers;
     H.name.value = this.settings.value('playerName') || '';
+    H.resetRoom();
     this._show('host');
     H.refresh();
     return H.ctl;
@@ -539,7 +556,7 @@ export class Lobby extends Emitter {
     const H = { handlers: {}, players: [], code: '', url: '', startOverride: null };
     const opts = new GameOptions({ presets: this.presets, saved: this.saved.host, variant: 'host' });
     H.opts = opts;
-    const savedBots = Number.isFinite(this.saved.hostBots) ? this.saved.hostBots : 5;
+    const savedBots = Number.isFinite(this.saved.hostBots) ? this.saved.hostBots : 0;
     // Online turn timer (NET, change 0007): every human acts within the timer + their time bank.
     const savedTimer = this.saved.hostTimer || {};
     const timer = segmented({
@@ -573,14 +590,16 @@ export class Lobby extends Emitter {
       onChange: () => { H.refresh(); H.changed(); },
     });
     const name = h('input', { class: 'input', id: 'host-name', maxlength: '16', autocomplete: 'nickname', placeholder: 'Host', spellcheck: 'false' });
-    name.addEventListener('change', () => this.settings.set({ playerName: name.value.trim().slice(0, 16) }));
-    name.addEventListener('input', () => this.settings.set({ playerName: name.value.trim().slice(0, 16) })); // QA-19
     H.name = name;
+    name.addEventListener('input', () => {
+      this.settings.set({ playerName: name.value.trim().slice(0, 16) });
+      H.changed();
+    });
     const summary = h('p', { class: 'foot__summary' });
     const start = h('button', { type: 'button', class: 'btn btn--gold btn--lg foot__go' }, 'Start game');
     const settingsSummary = h('span', { class: 'details__summary-text' });
 
-    H.humans = () => Math.max(1, H.players.length);
+    H.humans = () => Math.max(1, H.players.filter(p => p.isHost || p.connected !== false).length);
     H.maxBots = () => Math.max(0, opts.value.seatCount - H.humans());
     H.getConfig = () => {
       const humans = H.humans();
@@ -605,9 +624,11 @@ export class Lobby extends Emitter {
       const humans = H.humans();
       const total = humans + bots.value;
       seatsLine.textContent = `${plural(humans, 'player')} + ${plural(bots.value, 'bot')} = ${total} of ${opts.value.seatCount} seats`;
+      if (total < 2) seatsLine.textContent = 'Invite a friend or add an AI player to start.';
+      if (humans > opts.value.seatCount) seatsLine.textContent = 'Increase the seat count in Game settings to fit everyone.';
       settingsSummary.textContent = opts.summary(`${total} players`);
       setChildren(summary, h('b', null, opts.preset ? presetShortName(opts.preset) : 'Choose an event'), h('span', null, `${total} at the table · ${opts.value.seatCount}-max`));
-      start.disabled = H.startOverride != null ? !H.startOverride : (total < 2 || !opts.preset || !H.code);
+      start.disabled = H.startOverride != null ? !H.startOverride : (total < 2 || humans > opts.value.seatCount || !opts.preset || !H.code);
     };
     H.renderPlayers = () => {
       const rows = H.players.length ? H.players : [{ id: 'you', name: name.value || 'You', isHost: true, isYou: true, ready: true, connected: true }];
@@ -639,6 +660,14 @@ export class Lobby extends Emitter {
     });
     const back = () => { H.handlers.onBack?.(); this.emit('back', 'host'); };
 
+    H.resetRoom = () => {
+      H.code = H.url = link.value = '';
+      codeEl.textContent = '·····';
+      codeEl.removeAttribute('aria-label');
+      copyBtn.disabled = shareBtn.disabled = true;
+      H.players = [];
+      H.renderPlayers();
+    };
     H.ctl = {
       setRoom: (code, shareUrl) => {
         H.code = String(code || '').toUpperCase();
@@ -652,6 +681,7 @@ export class Lobby extends Emitter {
           u.searchParams.set('room', H.code);
           url = u.toString();
         }
+        copyBtn.disabled = shareBtn.disabled = false;
         H.url = url;
         link.value = url;
         H.refresh();
@@ -686,7 +716,7 @@ export class Lobby extends Emitter {
           seatsLine),
         h('section', { class: 'card-sec' },
           h('h3', { class: 'card-sec__title' }, 'You'),
-          field(h('label', { for: 'host-name' }, 'Your name'), name)),
+          field(h('label', { for: 'host-name' }, 'Your name'), identity(this.settings, name))),
         h('section', { class: 'card-sec' },
           h('h3', { class: 'card-sec__title' }, 'Turn timer'),
           field('Time per decision', timer),
@@ -731,7 +761,7 @@ export class Lobby extends Emitter {
     const err = h('p', { class: 'form-error', role: 'alert', hidden: true });
     const go = h('button', { type: 'submit', class: 'btn btn--gold btn--lg btn--block' }, 'Join room');
     const form = h('form', { class: 'join__form card-sec', novalidate: true },
-      field(h('label', { for: 'join-name' }, 'Your name'), J.name),
+      field(h('label', { for: 'join-name' }, 'Your name'), identity(this.settings, J.name)),
       field(h('label', { for: 'join-code' }, 'Room code'), J.code),
       h('p', { class: 'field__note', id: 'join-code-hint' }, 'Five letters or numbers. Opening the host’s invite link fills this in for you.'),
       err, go);

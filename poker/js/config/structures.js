@@ -1,3 +1,4 @@
+import { practicePresets } from '../config/practice.js';
 // Tournament presets and the blind ladder.
 //
 // Source of truth for the facts: docs/TOURNAMENT-FORMAT.md (research date 2026-12-09).
@@ -239,6 +240,7 @@ const BASE = {
  *   payoutPercents (SNG), ladder (optional override of BLIND_LADDER).
  */
 export const PRESETS = {
+  ...practicePresets(BLIND_LADDER),
   'sc-day1': {
     ...BASE,
     id: 'sc-day1',
@@ -395,7 +397,7 @@ export const PRESETS = {
 };
 
 /** Preset ids in display order. */
-export const PRESET_ORDER = ['sc-day1', 'sc-turbo', 'sc-final', 'main-day1', 'main-turbo', 'main-day2', 'mini-main', 'sng-9'];
+export const PRESET_ORDER = ['home-game', 'short-stack', 'main-practice', 'sc-day1', 'sc-turbo', 'sc-final', 'main-day1', 'main-turbo', 'main-day2', 'mini-main', 'sng-9'];
 
 /** Look up a preset by id (or return the object if one is passed). */
 export function getPreset(idOrPreset) {

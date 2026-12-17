@@ -187,7 +187,7 @@ export class Hud extends Emitter {
         l ? h('span', { class: 'hud__avgbb' }, ` · ${bbLabel(s.avgStack, l.bb)}`) : null);
       // phones: "23 paid" next to the field (QA-06); wide: a labelled "Paid · 23 places" cell
       setChildren(this.c.paid.v, s.paidPlaces
-        ? [h('span', { class: 'ph' }, `${chips(s.paidPlaces)} paid`), h('span', { class: 'dt' }, `${chips(s.paidPlaces)} places`)]
+        ? [h('span', { class: 'ph' }, `${chips(s.paidPlaces)} paid`), h('span', { class: 'dt' }, plural(s.paidPlaces, 'place'))]
         : '—');
     }
 
@@ -261,7 +261,7 @@ export class Hud extends Emitter {
       row('Average stack', `${compact(s.avgStack)}${l ? ' · ' + bbLabel(s.avgStack, l.bb) : ''}`);
       if (Number.isFinite(s.heroRank)) row('Your rank', `${ordinal(s.heroRank)} of ${chips(s.playersLeft)}`);
       if (s.paidPlaces) row('Places paid', chips(s.paidPlaces));
-      if (s.prizePool) row('Prize pool', krw(s.prizePool));
+      if (s.prizePool) row('Prize pool', s.practice ? chips(s.prizePool) + ' pts' : krw(s.prizePool));
       if (s.isFinalTable) row('Stage', 'Final table', 'stat--gold stat--wide');
       else if (s.isBubble) row('Stage', 'Bubble: the next elimination puts everyone in the money', 'stat--warn');
       else if (this._isItm(s)) row('Stage', 'In the money', 'stat--ok');
