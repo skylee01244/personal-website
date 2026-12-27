@@ -112,16 +112,23 @@
         }
         .pill:hover { background: var(--button-hover); text-decoration: none; }
         .pill-small { font-size: 12px; padding: 4px 11px; }
-        .pill-large { font-size: 17px; padding: 14px 28px; min-height: 52px; gap: 10px; }
-        .pill-large svg { width: 20px; height: 20px; flex: none; }
 
         /* Hero */
         .hero { text-align: center; padding-top: 72px; padding-bottom: 0; overflow: hidden; }
         .hero-icon { width: 112px; height: 112px; border-radius: 25px; margin: 0 auto 24px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12); }
         .hero h1 { font-size: clamp(48px, 9vw, 96px); line-height: 1.04; letter-spacing: -0.015em; font-weight: 700; }
         .hero .lede { margin: 14px auto 0; max-width: 680px; font-size: clamp(21px, 3vw, 28px); line-height: 1.2; font-weight: 600; letter-spacing: 0.004em; }
-        .hero .note { margin-top: 12px; color: var(--text-2); font-size: 17px; }
-        .ctas { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 16px 28px; margin-top: 32px; }
+        .hero .note { margin-top: 18px; color: var(--text-2); font-size: 17px; }
+        /* The two big buttons: the first thing a visitor sees, on any phone without scrolling */
+        .stores { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: 100%; max-width: 560px; margin: 32px auto 0; }
+        .store { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 156px; padding: 18px 10px; border: 1px solid transparent; border-radius: 28px; text-align: center; font-size: 15px; line-height: 1.25; font-weight: 500; }
+        .store svg { width: 40px; height: 40px; margin-bottom: 6px; }
+        .store strong { font-size: clamp(23px, 6vw, 30px); line-height: 1.1; font-weight: 700; letter-spacing: -0.01em; }
+        a.store { background: var(--button); color: var(--on-button); transition: background-color 0.2s ease; }
+        a.store:hover { background: var(--button-hover); text-decoration: none; }
+        a.store:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+        .store.soon { background: var(--bg-alt); color: var(--text-2); border-color: var(--hairline); }
+        .hero .after { margin-top: 14px; }
         .more { font-size: 17px; font-weight: 500; }
         .more::after { content: " \203A"; }
         .hero-shot { margin: 56px auto 0; width: min(380px, 82vw); border-radius: 34px; box-shadow: var(--shadow); }
@@ -177,7 +184,11 @@
         @media (max-width: 600px) {
             .nav-links .hide-sm { display: none; }
             .section { padding-top: 88px; padding-bottom: 88px; }
-            .hero { padding-top: 52px; }
+            .hero { padding-top: 28px; }
+            .hero-icon { width: 84px; height: 84px; border-radius: 19px; margin-bottom: 14px; }
+            .hero .lede { margin-top: 10px; }
+            .stores { margin-top: 22px; gap: 12px; }
+            .store { min-height: 140px; border-radius: 24px; }
             .tile { padding: 30px 26px 34px; }
         }
         @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
@@ -203,14 +214,21 @@
             <img class="hero-icon" src="/nextstop/icon-256.png" alt="Next Stop app icon" width="112" height="112">
             <h1>Next Stop</h1>
             <p class="lede">Sydney’s trains, buses and ferries. Live, right on your Lock Screen.</p>
-            <p class="note">Free for iPhone.</p>
-            <div class="ctas">
-                <a class="pill pill-large" href="https://apps.apple.com/au/app/next-stop-transport/id6820970812">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-                    Download on the App Store
+            <div class="stores">
+                <a class="store" href="https://apps.apple.com/au/app/next-stop-transport/id6820970812">
+                    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="10" y="3" width="20" height="34" rx="5.5"/><path d="M17.5 8h5"/></svg>
+                    <strong>iPhone</strong>
+                    <span>On the App&nbsp;Store</span>
                 </a>
-                <a class="more" href="#features">See what it does</a>
+                <!-- When the Android app is out: make this div a link like the one above, <a class="store" href="its Google Play page">, and change the words. -->
+                <div class="store soon">
+                    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="10" y="3" width="20" height="34" rx="3.5"/><path d="M20 8h.01"/><path d="M17 32.5h6"/></svg>
+                    <strong>Android</strong>
+                    <span>Coming soon</span>
+                </div>
             </div>
+            <p class="note">Free. No account.</p>
+            <p class="after"><a class="more" href="#features">See what it does</a></p>
             <img class="hero-shot" src="/nextstop/shot-1.webp" alt="Next Stop on iPhone: a live map of Sydney's trains with a trip planner, and bus departures from Circular Quay" width="600" height="1304">
         </div>
     </section>
@@ -308,12 +326,19 @@
         <div class="wrap">
             <img src="/nextstop/icon-256.png" alt="" width="96" height="96" loading="lazy">
             <h2>Free on the App Store.</h2>
-            <p>For iPhone with iOS 17 or later.</p>
-            <div class="ctas">
-                <a class="pill pill-large" href="https://apps.apple.com/au/app/next-stop-transport/id6820970812">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-                    Download on the App Store
+            <p>For iPhone with iOS 17 or later. Android is coming soon.</p>
+            <div class="stores">
+                <a class="store" href="https://apps.apple.com/au/app/next-stop-transport/id6820970812">
+                    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="10" y="3" width="20" height="34" rx="5.5"/><path d="M17.5 8h5"/></svg>
+                    <strong>iPhone</strong>
+                    <span>On the App&nbsp;Store</span>
                 </a>
+                <!-- When the Android app is out: make this div a link like the one above, <a class="store" href="its Google Play page">, and change the words. -->
+                <div class="store soon">
+                    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="10" y="3" width="20" height="34" rx="3.5"/><path d="M20 8h.01"/><path d="M17 32.5h6"/></svg>
+                    <strong>Android</strong>
+                    <span>Coming soon</span>
+                </div>
             </div>
         </div>
     </section>
@@ -322,7 +347,7 @@
 <footer>
     <div class="wrap">
         <p>Times and positions are estimates from Transport for NSW Open Data, licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, and may differ from station signs. Always follow announcements and staff. Next Stop is independent and is not affiliated with or endorsed by Transport for NSW.</p>
-        <p>iPhone, Dynamic Island and App Store are trademarks of Apple Inc.</p>
+        <p>iPhone, Dynamic Island and App Store are trademarks of Apple Inc. Android is a trademark of Google LLC.</p>
         <hr class="rule">
         <div class="links">
             <a href="https://apps.apple.com/au/app/next-stop-transport/id6820970812">App Store</a>
