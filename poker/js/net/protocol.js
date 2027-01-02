@@ -258,6 +258,8 @@ export function parseHostMessage(raw) {
     !Number.isFinite(raw.msLeft) || raw.msLeft < 0 || (raw.names !== undefined && (!Array.isArray(raw.names) ||
       raw.names.length > 10 || !raw.names.every(name => isStr(name, 100)))))) return bad('bad rebuy');
   if (raw.type === 'reaction' && !validReaction(raw.kind, raw.targetId)) return bad('invalid reaction');
+  if (raw.type === 'reaction' && raw.kind==='complain' &&
+      (!Number.isSafeInteger(raw.dealerShift) || raw.dealerShift<1)) return bad('invalid dealer shift');
   const spec = HOST_REQUIRED[raw.type];
   if (!spec) return bad(`unknown type ${String(raw.type).slice(0, 16)}`);
   for (const [k, t] of Object.entries(spec)) if (!typeOk(raw[k], t)) return bad(`${raw.type}.${k} missing`);

@@ -599,8 +599,14 @@ export class Lobby extends Emitter {
     const summary = h('p', { class: 'foot__summary' });
     const start = h('button', { type: 'button', class: 'btn btn--gold btn--lg foot__go' }, 'Start game');
     const settingsSummary = h('span', { class: 'details__summary-text' });
-    const rebuy = h('input', { type:'checkbox', id:'host-rebuy', onchange:() => H.changed() });
-    rebuy.checked = this.saved.hostRebuy === true;
+    const rebuy = segmented({
+      name:'Human buybacks', options:[
+        {value:false,label:'Off'}, {value:true,label:'Once'}, {value:'unlimited',label:'Unlimited'},
+      ],
+      value:this.saved.hostRebuy==='unlimited' ? 'unlimited' : this.saved.hostRebuy===true,
+      onChange:()=>H.changed(),
+    });
+    rebuy.id='host-rebuy';
 
     H.humans = () => Math.max(1, H.players.filter(p => p.isHost || p.connected !== false).length);
     H.maxBots = () => Math.max(0, opts.value.seatCount - H.humans());
@@ -612,12 +618,12 @@ export class Lobby extends Emitter {
         sngFieldSize: humans + botCount, playerName, botCount, roomCode: H.code,
         players: H.players.map((p) => ({ ...p })), settings: this.settings.get(),
         turnTimer: { ms: timer.value, bankMs: bank.value },
-        rebuy: rebuy.checked,
+        rebuy: rebuy.value,
       });
     };
     // QA-19: the host's choices (event, table, pace, bots, timer) are remembered on every change too
     H.persist = () => {
-      this.saved.hostRebuy = rebuy.checked;
+      this.saved.hostRebuy = rebuy.value;
       this.saved.host = opts.value;
       this.saved.hostBots = bots.value;
       this.saved.hostTimer = { ms: timer.value, bankMs: bank.value };
@@ -719,9 +725,8 @@ export class Lobby extends Emitter {
           list,
           field(h('span', { class: 'bots-label' }, h('span', { html: iconSvg('bot', { size: 18 }) }), 'Bots'), bots, { cls: 'field--inline' }),
           seatsLine,
-          h('label', { class:'rebuy-option' }, rebuy,
-            h('span', {}, h('strong', {}, 'Allow one buyback'),
-              h('small', {}, 'Each human has 20 seconds after busting to return with the starting stack. Play chips only.')))),
+          h('div', { class:'rebuy-option' }, h('strong', {}, 'Human buybacks'), rebuy,
+            h('small', {}, 'Players have 20 seconds after busting to return with a fresh starting stack. Play chips only. Bots stay out.'))),
         h('section', { class: 'card-sec' },
           h('h3', { class: 'card-sec__title' }, 'You'),
           field(h('label', { for: 'host-name' }, 'Your name'), identity(this.settings, name))),

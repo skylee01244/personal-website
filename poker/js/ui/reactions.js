@@ -1,5 +1,5 @@
 import { h, setChildren } from './dom.js';
-import { COOLDOWN, REACTIONS, THROWS, DANCES, PEEK, DIRECTED, SOLO } from '../config/reactions.js';
+import { COOLDOWN, REACTIONS, THROWS, DANCES, PEEK, DIRECTED, SOLO, DEALER_TARGET, COMPLAINT } from '../config/reactions.js';
 import { reactionLayer } from '../render/reactions.js';
 import { paintAvatar } from '../render/portrait.js';
 
@@ -24,13 +24,22 @@ export function mountReactions(ui, renderer, session = null, bar = null) {
   popup.prepend(panel);
   const players = () => renderer()?.seats.filter(s => s.occ && !s.busted && !s.leaving) || [];
   const me = () => players().find(s => s.seat === renderer().hero && (!session || s.id === (session.playerId || session.hostPlayer?.id)));
+  const syncDealer = () => {
+    if (session) effects.syncDealer(session.dealerShift ?? session.game?.dealerShift ?? 0);
+  };
   function show(m) {
-    if (!ui.settings.value('reactions') || document.hidden) return;
+    if (!ui.settings.value('reactions') || document.hidden) {
+      if (m.kind==='complain') syncDealer();
+      return;
+    }
     const r = renderer();
     if (!r?.L) return;
     const actor = r.seats.find(s => s.occ && s.id === m.fromId);
-    if (!actor) return;
-    const target = m.targetId && r.seats.find(s => s.occ && s.id === m.targetId);
+    if (!actor) {
+      if (m.kind==='complain') syncDealer();
+      return;
+    }
+    const target = m.targetId===DEALER_TARGET ? r.dealer : m.targetId && r.seats.find(s => s.occ && s.id === m.targetId);
     if (m.targetId && !target) return;
     const label = [...SOLO,...DIRECTED].find(([id]) => id === m.kind)?.[2];
     if (!label) return;
@@ -44,7 +53,7 @@ export function mountReactions(ui, renderer, session = null, bar = null) {
   }
   function send(kind, targetId = null) {
     const actor = me();
-    if (!actor || (targetId && (actor.id === targetId || !players().some(p => p.id === targetId)))) { close(); return; }
+    if (!actor || (targetId && targetId!==DEALER_TARGET && (actor.id === targetId || !players().some(p => p.id === targetId)))) { close(); return; }
     if (performance.now() < next) {
       ui.overlays.toast('Give it a second', { ms:950 });
       return;
@@ -53,21 +62,23 @@ export function mountReactions(ui, renderer, session = null, bar = null) {
     if (session) {
       if (!session.react(kind,targetId)) { ui.overlays.toast('Reaction unavailable'); return; }
     } else show({ kind,fromId:actor.id,targetId });
-    next = performance.now()+COOLDOWN;
+    next = performance.now()+(kind==='complain' ? 2000 : COOLDOWN);
   }
   function targets(kind, label) {
     const choices = players().filter(s => s !== me());
+    const dealer=renderer()?.dealer;
+    if (kind!=='peek' && dealer) choices.push({id:DEALER_TARGET,name:'Dealer',man:dealer});
     popup.classList.add('is-targeting');
     setChildren(panel, h('button',{type:'button',class:'reaction-back',onclick:()=>{
       menu();
       panel.querySelector('[data-reaction="'+kind+'"]')?.focus({preventScroll:true});
-    }},'‹  '+label+' · Choose a player'),
+    }},'‹  '+label+' · Choose a target'),
       kind === 'peek' && h('small',{class:'peek-note'},'Just for laughs. Cards stay hidden.'),
       !choices.length && h('small',{class:'peek-note'},'No other players at the table.'),
       choices.map(s => {
         const image = h('canvas',{width:128,height:128,'aria-hidden':'true'});
         paintAvatar(image,s.man.avatar);
-        return h('button',{type:'button',class:'reaction-target',dataset:{target:s.id},
+        return h('button',{type:'button',class:'reaction-target'+(s.id===DEALER_TARGET?' reaction-dealer':''),dataset:{target:s.id},
           onclick:()=>send(kind,s.id)}, image,h('span',null,s.name));
       }));
     popup.scrollTop=0;
@@ -87,9 +98,10 @@ export function mountReactions(ui, renderer, session = null, bar = null) {
       h('div',{class:'reaction-row'},REACTIONS.map(item=>button(item,'emoji'))),
       h('div',{class:'reaction-caption'},'Dance at the table'),
       h('div',{class:'reaction-grid'},DANCES.map(item=>button(item,'dance'))),
-      h('div',{class:'reaction-caption'},'Throw to a player'),
+      h('div',{class:'reaction-caption'},'Throw to a player or the dealer'),
       h('div',{class:'reaction-grid'},THROWS.map(item=>button(item,'throw',true))),
-      button(PEEK,'peek',true));
+      button(PEEK,'peek',true),
+      renderer()?.dealer && button(COMPLAINT,'complain'));
     popup.scrollTop=0;
   }
   function toggle() {
@@ -112,13 +124,16 @@ export function mountReactions(ui, renderer, session = null, bar = null) {
     if (!ui.settings.value('reactions')) effects.clear();
   }
   sync();
+  syncDealer();
+  const offReady=session?.on('rendererReady',syncDealer);
+  const offStart=session?.on('start',syncDealer);
   const off = session?.on('reaction',show);
   const settingsOff = ui.settings.onChange((_,keys)=>{ if (keys.includes('reactions')) sync(); });
   document.addEventListener('pointerdown',outside,true);
   document.addEventListener('keydown',escape,true);
   trigger.addEventListener('click',toggle);
   return () => {
-    off?.(); settingsOff(); effects.clear();
+    offReady?.(); offStart?.(); off?.(); settingsOff(); effects.clear();
     trigger.removeEventListener('click',toggle);
     document.removeEventListener('pointerdown',outside,true);
     document.removeEventListener('keydown',escape,true);

@@ -13,9 +13,12 @@ export const DANCES = [
 ];
 export const PEEK = ['peek', '👀', 'Sneak a peek'];
 export const DIRECTED = [...THROWS, PEEK];
-export const SOLO = [...REACTIONS, ...DANCES];
+export const DEALER_TARGET = '@dealer';
+export const COMPLAINT = ['complain','📣','Complain to dealer'];
+export const SOLO = [...REACTIONS, ...DANCES, COMPLAINT];
 export const COOLDOWN = 1800;
 export function validReaction(kind, targetId) {
+  if (targetId===DEALER_TARGET) return THROWS.some(([id])=>id===kind);
   if (DIRECTED.some(([id]) => id === kind)) return typeof targetId === 'string' && targetId.length > 0 && targetId.length <= 64;
   return targetId == null && SOLO.some(([id]) => id === kind);
 }

@@ -230,7 +230,10 @@ export class ClientSession extends Emitter {
         this.tablePresence = m.players;
         this.emit('presence', m.players);
         break;
-      case 'reaction': this.emit('reaction', m); break;
+      case 'reaction':
+        if (m.kind==='complain' && this.game) this.game.dealerShift=m.dealerShift;
+        this.emit('reaction', m);
+        break;
       case 'chat': this.emit('chat', m); break;
       case 'speed': this.speed = m.speed; this.emit('speed', m.speed); break;
       case 'kicked':

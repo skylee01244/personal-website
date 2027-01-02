@@ -13,7 +13,7 @@
 //   - each client gets the event stream redacted for its own seat by the controller (NetObserver.seat), and
 //     a player who busts becomes a spectator (seat null) before a bot can be moved into that seat.
 import { GameController, RemoteSeat, RemoteObserver, safeFallback } from '../app/controller.js';
-import { COOLDOWN, validReaction } from '../config/reactions.js';
+import { COOLDOWN, DEALER_TARGET, validReaction } from '../config/reactions.js';
 import { Emitter } from './emitter.js';
 import {
   PROTOCOL_VERSION, TokenBucket, MSG_RATE, CHAT_RATE, REJECT_TEXT, LIMITS,
@@ -362,9 +362,15 @@ export class HostSession extends Emitter {
 
   _react(player, kind, targetId) {
     if (!validReaction(kind, targetId) || this._seatOf(player) == null || player.busted) return false;
-    if (targetId != null && (targetId === player.id || !this.gc.table.seats.some(s => s && s.id === targetId))) return false;
+    if (targetId != null && targetId !== DEALER_TARGET && (targetId === player.id || !this.gc.table.seats.some(s => s && s.id === targetId))) return false;
+    // One switch at a time. Never accept a dealer number from a peer.
+    if (kind==='complain' && this.now()<this.nextComplaint) return false;
     if (!player.reactionRate.take()) return false;
     const message = { type: 'reaction', kind, targetId, fromId: player.id };
+    if (kind==='complain') {
+      message.dealerShift = ++this.dealerShift;
+      this.nextComplaint = this.now()+2000;
+    }
     this._broadcast(message);
     this.emit('reaction', message);
     return true;
@@ -411,6 +417,8 @@ export class HostSession extends Emitter {
     if (Number.isFinite(tt.bankMs) && tt.bankMs >= 0) this.opts.bankMs = tt.bankMs;
     this.gameConfig = cfg;
     this._usedRebuys.clear();
+    this.dealerShift = 0;
+    this.nextComplaint = 0;
     this.phase = 'game';
     this.result = null;
     this.gc = null;
@@ -437,7 +445,7 @@ export class HostSession extends Emitter {
     return {
       ...base,
       mode: 'host',
-      ...(this.gameConfig.rebuy === true ? { hooks: {
+      ...(this.gameConfig.rebuy === true || this.gameConfig.rebuy === 'unlimited' ? { hooks: {
         ...base.hooks,
         offerRebuys: (busts, stack) => this._offerRebuys(busts, stack),
         cancelRebuys: () => this._closeRebuys(true),
@@ -678,7 +686,8 @@ export class HostSession extends Emitter {
   _offerRebuys(busts, stack) {
     const pending = new Set(busts.map(b => b.id).filter(id => {
       const p = this.players.get(id);
-      return p?.role === 'player' && !p.kicked && !this._usedRebuys.has(id);
+      return p?.role === 'player' && !p.kicked &&
+        (this.gameConfig.rebuy === 'unlimited' || !this._usedRebuys.has(id));
     }));
     if (!pending.size || this.phase !== 'game') return new Set();
     return new Promise(resolve => {
@@ -844,7 +853,8 @@ export class HostSession extends Emitter {
       seatCount: c.seatCount || 9, speed: this.speed, turnMs: this.opts.turnMs, bankMs: this.opts.bankMs,
       presetName: (c.preset && (c.preset.name || c.preset.event)) || c.presetId || null,
       format: c.format || null, botCount: c.botCount ?? null,
-      rebuy: c.rebuy === true,
+      dealerShift: this.dealerShift,
+      rebuy: c.rebuy === 'unlimited' ? 'unlimited' : c.rebuy === true,
     };
   }
 

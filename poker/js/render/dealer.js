@@ -20,12 +20,49 @@ function armArt() {
   };
 }
 
+// Presentation only. Keep the same skeleton, deck and hand tween targets
+// during a shift change, even if a card is in flight.
+const crew = [
+  {face:'male',tone:1,cut:1,color:0,tie:'#842633'},
+  {face:'female',tone:2,cut:5,color:1,tie:'#256dbb'},
+  {face:'male',tone:4,cut:9,color:0,beard:2,tie:'#ce9733'},
+  {face:'female',tone:0,cut:3,color:2,tie:'#166f56'},
+  {face:'male',tone:2,cut:7,color:4,beard:1,tie:'#6e4595'},
+];
+
 export class Dealer extends Stickman {
   constructor() {
     super({ id: 'dealer-figure', name: 'Dealer', profile: null, kind: 'dealer',
-      avatar: { face: 'male', tone: 1, cut: 1, color: 0 } });
+      avatar: crew[0] });
+    this.shift=0;
+    this.exit=0;
     // a little more reach than the players: the dealer gathers the pot in front of him and pushes it (QA-13)
     this.maxReach = 4.2;
+  }
+
+  setShift(n) {
+    if (!Number.isSafeInteger(n) || n<0 || n===this.shift) return;
+    this.shift=n;
+    this.setInfo({id:'dealer-figure',kind:'dealer',name:'Dealer',avatar:crew[n%crew.length]});
+  }
+
+  get tie() { return crew[this.shift%crew.length].tie; }
+
+  _step(ctx) {
+    const p=Math.abs(this.exit), b=this.sk.b;
+    ctx.translate(this.exit*b*2.5, -b*(p*4+.19*Math.abs(Math.sin(p*7))));
+    ctx.translate(this.sk.sh.x,this.sk.sh.y);
+    ctx.rotate(this.exit*.25);
+    ctx.scale(1-.17*p,1-.17*p);
+    ctx.translate(-this.sk.sh.x,-this.sk.sh.y);
+  }
+
+  drawBody(ctx) {
+    if (!this.exit) return super.drawBody(ctx);
+    ctx.save();
+    this._step(ctx);
+    super.drawBody(ctx);
+    ctx.restore();
   }
 
   /** A seat-like layout entry for the dealer (used by pose()). */
@@ -47,9 +84,11 @@ export class Dealer extends Stickman {
   // The dealer shares the same shoulder, elbow and card contact points as
   // Stickman. Draw a fitted short sleeve, flexed upper arm and tapered wrist.
   drawArms(ctx) {
+    if (this.reactionHidden) return;
     const { b, sA, sB, arms } = this.sk;
     const art = armArt();
     ctx.save();
+    if (this.exit) this._step(ctx);
     ctx.globalAlpha = this.alpha * (1 - .45 * this.dim);
     ctx.lineJoin = ctx.lineCap = 'round';
     ctx.strokeStyle = '#30212a';
@@ -119,7 +158,7 @@ export class Dealer extends Stickman {
     }
     // bow tie
     const x = sk.sh.x, y = sk.sh.y + 0.12 * b;
-    ctx.fillStyle = '#842633';
+    ctx.fillStyle = this.tie;
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x - 0.26 * b, y - 0.13 * b);

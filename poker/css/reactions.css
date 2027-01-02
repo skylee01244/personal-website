@@ -25,3 +25,11 @@
   }
   .reaction-grid span { font-size: 18px; }
 }
+
+.reaction-panel .reaction-complain {
+  display:flex; align-items:center; gap:9px; min-height:46px; padding:6px 11px;
+  border-color:#ea927055; color:#ffdbc1; background:#592f2c; font-size:14px; font-weight:750;
+}
+.reaction-complain span { font-size:21px }
+.reaction-panel .reaction-dealer { background:#483a28; color:#ffe2ad; border-color:#ffce7966 }
+.reaction-dealer::after { content:'♠'; margin-left:auto; padding-right:8px; color:var(--gold-hi) }

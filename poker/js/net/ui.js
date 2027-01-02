@@ -73,7 +73,7 @@ function mountBuyback(ui, session) {
       const yes = h('button', { type:'button', class:'btn btn--gold', onclick:() => reply(true) }, 'Buy back in');
       const no = h('button', { type:'button', class:'btn btn--ghost', onclick:() => reply(false) }, 'Finish here');
       panel = h('dialog', { class:'rebuy-choice', 'aria-labelledby':'rebuy-title', oncancel:e => e.preventDefault() },
-        h('div', { class:'eyebrow' }, 'One buyback available'),
+        h('div', { class:'eyebrow' }, (session.gameConfig || session.game)?.rebuy==='unlimited' ? 'Unlimited buybacks' : 'One buyback available'),
         h('h2', { id:'rebuy-title' }, 'Stay at the table?'),
         h('p', {}, 'Return with ', h('strong', {}, amount+' play chips'), ' in your seat for the next hand. No payment required.'),
         h('div', { class:'rebuy-actions' }, yes, no),
@@ -230,7 +230,7 @@ export class HostRoom {
       turnMs: tt.ms, bankMs: tt.bankMs,
       summary: [p ? presetShortName(p) : null, `${config.seatCount}-max`, config.format === 'mtt' ? `MTT of ${config.fieldSize}` : 'Sit & Go',
         plural(bots, 'bot'), tt.ms ? `${tt.ms / 1000} s per turn` : null,
-        config.rebuy ? 'One free buyback per human' : null].filter(Boolean).join(' · '),
+        config.rebuy==='unlimited' ? 'Unlimited human buybacks' : config.rebuy ? 'One free buyback per human' : null].filter(Boolean).join(' · '),
     });
   }
 

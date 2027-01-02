@@ -66,6 +66,7 @@ function leg(c,side,knee,foot,toe) {
 // perform their reaction independently of the next emote sent by the thrower.
 export function character(c,man,spot,kind,t,dir) {
   c.save(); c.translate(spot.x,spot.y); c.scale(dir*spot.k,spot.k);
+  const rant=kind==='rant';
   const hit=kind==='chair' || kind==='table';
   const dance=kind==='dance', strut=kind==='shuffle', chicken=kind==='chicken', joy=kind==='rose';
   const dancing=dance || strut || chicken || joy;
@@ -73,8 +74,8 @@ export function character(c,man,spot,kind,t,dir) {
   const beat=Math.sin(t*tau*(chicken?2.65:1.85)), step=Math.abs(beat);
   const fall=hit ? ease(t/.32)*(1-ease((t-.92)/.5)) : 0;
   const squash=kind==='table' ? fall : 0;
-  const mad=hit && t>1.21;
-  const sit=hit ? 1-ease((t-.93)/.33)+ease((t-2.15)/.38) : 0;
+  const mad=rant || (hit && t>1.21);
+  const sit=rant ? 1-ease(t/.19) : hit ? 1-ease((t-.93)/.33)+ease((t-2.15)/.38) : 0;
   const stunned=hit && t<1.21;
   const throwing=kind==='throw';
   const release=ease((t-.15)/.14);
@@ -105,10 +106,16 @@ export function character(c,man,spot,kind,t,dir) {
     leg(c,s,[s*(12+kick*.44+sit*12),29-rise*.71-sit*9],foot,[foot[0]+s*8,foot[1]-kick*.34]);
   }
   c.translate(0,14); c.rotate(rock); c.translate(0,-14);
-  const costume=man.accent;
+  const uniform=man.kind==='dealer';
+  const costume=uniform ? {main:'#191e29',dark:'#09121d',light:'#fff8f3'} : man.accent;
   shape(c,'M-10-10Q0-16 10-10L14 16Q0 21-14 16Z',costume.main,2);
   shape(c,'M-10-8Q-9 13 13 10L13 16Q-1 21-13 16Z',costume.dark);
   stroke(c,[[-8,-9],[0,-3],[8,-9]],3,costume.light);
+  if (uniform) {
+    shape(c,'M-8-10L8-10L0 7Z','#fff6ef');
+    shape(c,'M-8-10L0-7L8-10L8-4L0-7L-8-4Z',man.tie,1);
+    stroke(c,[[6,0],[10,0]],2,'#ffd384');
+  }
   const dy=chicken ? 4*beat : 0;
   const dx=chicken ? 6*step : 0;
   stroke(c,[[0,-8],[dx,-19+dy]],7,man.skin);
@@ -118,6 +125,7 @@ export function character(c,man,spot,kind,t,dir) {
     shades:strut, _blink:stunned && t<.32 ? 1:0,
   });
   if (mad) angry(c,t);
+  if (rant) ellipse(c,0,9,4,2+2*step,'#70232a',0,1);
   if (kind==='tomato' || kind==='pie') splat(c,kind,t);
   if (joy) for (const s of [-1,1]) heart(c,s*7,1,12);
   if (dance) shape(c,'M-6 8Q3 11 9 6Q4 18-6 8Z','#fff9df',1.4);
@@ -130,7 +138,11 @@ export function character(c,man,spot,kind,t,dir) {
   }
   c.restore();
   for (const s of [-1,1]) {
-    if (dance && s===-1) {
+    if (rant && s===1) {
+      const hand=[28,-27+beat*6];
+      arm(c,man,s,[20,-9+beat*4],hand);
+      stroke(c,[hand,[38,-38+beat*6]],5,man.skin,1.3);
+    } else if (dance && s===-1) {
       arm(c,man,s,[-31,-14],[-15,-36]);
       stroke(c,[[-15,-35],[-15,-54]],6,man.skin,1.6);
       stroke(c,[[-15,-35],[2,-35]],6,man.skin,1.6);
