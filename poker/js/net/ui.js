@@ -2,6 +2,7 @@
 // (js/ui/lobby.js) to HostSession / ClientSession, runs the client's game screen, and adds the in-game NET bar
 // (room code, who is online, reconnecting state, quick chat). Loaded lazily by js/main.js only when someone
 // hosts or joins, together with the vendored PeerJS.
+import { mountReactions } from '../ui/reactions.js';
 import { h, safeStorage } from '../ui/dom.js';
 import { presetShortName } from '../ui/lobby.js';
 import { ordinal } from '../ui/format.js';
@@ -43,22 +44,18 @@ function titleAlerts() {
 // =============================================================================================
 
 class NetBar {
-  constructor(ui, { code, seatCount, onChat, onRetry }) {
+  constructor(ui, { code, seatCount, onChat, onRetry, renderer, session }) {
     this.text = h('span', { class: 'netbar__text' });
     this.retry = h('button', { type: 'button', class: 'netbar__retry', hidden: true, onclick: () => onRetry && onRetry() }, 'Retry');
-    this.pop = h('div', { class: 'netchat', hidden: true, role: 'menu', 'aria-label': 'Quick chat' },
-      QUICK_CHAT.map((t) => h('button', { type: 'button', class: 'netchat__opt', role: 'menuitem', onclick: () => { this.pop.hidden = true; onChat(t); } }, t)));
-    const chat = h('button', { type: 'button', class: 'netbar__chat', 'aria-label': 'Quick chat', title: 'Quick chat', 'aria-haspopup': 'menu', onclick: () => { this.pop.hidden = !this.pop.hidden; } }, '💬');
+    this.pop = h('div', { class: 'netchat', hidden: true, role: 'group', 'aria-label': 'Quick chat and reactions' },
+      QUICK_CHAT.slice(0, 6).map((t) => h('button', { type: 'button', class: 'netchat__opt', onclick: () => { this.pop.hidden = true; chat.setAttribute('aria-expanded','false'); onChat(t); } }, t)));
+    const chat = h('button', { type: 'button', class: 'netbar__chat', 'aria-label': 'Quick chat', title: 'Quick chat and reactions' }, '💬');
     this.el = h('div', { class: 'netbar', dataset: { state: 'ok' }, role: 'status', 'aria-live': 'polite' },
       h('span', { class: 'netbar__dot', 'aria-hidden': 'true' }), h('span', { class: 'netbar__code' }, code), this.text, this.retry, chat);
     this.wrap = h('div', { class: 'netwrap', dataset: { seats: seatCount } }, this.el, this.pop);
     const overlay = ui.getStage().querySelector('.stage__overlay') || ui.getStage();
     overlay.append(this.wrap);
-    // the popover closes on a tap anywhere else, or Escape
-    this._outside = (e) => { if (!this.pop.hidden && !this.wrap.contains(e.target)) this.pop.hidden = true; };
-    this._esc = (e) => { if (e.key === 'Escape' && !this.pop.hidden) { this.pop.hidden = true; e.stopPropagation(); } };
-    document.addEventListener('pointerdown', this._outside, true);
-    document.addEventListener('keydown', this._esc, true);
+    this.disposeReactions = mountReactions(ui, renderer, session, this);
   }
 
   set(state, text, { retry = false } = {}) {
@@ -68,8 +65,7 @@ class NetBar {
   }
 
   destroy() {
-    document.removeEventListener('pointerdown', this._outside, true);
-    document.removeEventListener('keydown', this._esc, true);
+    this.disposeReactions();
     this.wrap.remove();
   }
 }
@@ -209,7 +205,7 @@ export class HostRoom {
     this.handLog = new HandLog();
     gc.addObserver(this.handLog);
     if (this.netbar) this.netbar.destroy();
-    this.netbar = new NetBar(this.ui, { seatCount: this.session.gameConfig.seatCount, code: this.session.code, onChat: (t) => this.session.chat(t) });
+    this.netbar = new NetBar(this.ui, { renderer: () => gc.renderer, session: this.session, seatCount: this.session.gameConfig.seatCount, code: this.session.code, onChat: (t) => this.session.chat(t) });
     this._updateBar();
   }
 
@@ -419,7 +415,7 @@ export class ClientRoom {
       ui.actionbar.setIdle(`Finished ${ordinal(place)} · watching`);
     });
     offs.push(ui.on('settings', (st, changed) => g.applySettings(st, changed || [])));
-    this.netbar = new NetBar(ui, { seatCount: game.seatCount, code: this.code, onChat: (t) => this.session && this.session.chat(t), onRetry: () => this.session && this.session.retryNow() });
+    this.netbar = new NetBar(ui, { renderer: () => g.renderer, session: this.session, seatCount: game.seatCount, code: this.code, onChat: (t) => this.session && this.session.chat(t), onRetry: () => this.session && this.session.retryNow() });
     this._presence(this.session.players || []);
     this.setController({ destroy: () => this.leave() });
   }

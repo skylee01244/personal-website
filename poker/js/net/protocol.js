@@ -1,3 +1,4 @@
+import { validReaction } from '../config/reactions.js';
 import { cleanAvatar } from '../config/avatar.js';
 // Multiplayer wire protocol (change/0007-multiplayer.md has the full catalogue with examples).
 //
@@ -193,6 +194,9 @@ export function parseClientMessage(raw) {
       if (!action) return bad('bad action');
       return { ok: true, msg: { type, handNo: raw.handNo, turnId: raw.turnId, action } };
     }
+    case 'reaction':
+      if (!validReaction(raw.kind, raw.targetId)) return bad('invalid reaction');
+      return { ok: true, msg: { type, kind: raw.kind, targetId: raw.targetId ?? null } };
     case 'chat': {
       if (!isStr(raw.text, 400)) return bad('bad chat');
       const text = cleanChat(raw.text);
@@ -224,6 +228,7 @@ const HOST_REQUIRED = {
   status: { event: 'object' },
   turn: { handNo: 'number', turnId: 'number', legal: 'object' },
   presence: { players: 'array' },
+  reaction: { kind: 'string', fromId: 'string' },
   chat: { text: 'string' },
   speed: { speed: 'number' },
   kicked: {},
@@ -242,6 +247,7 @@ function typeOk(v, t) {
 export function parseHostMessage(raw) {
   if (!isObj(raw)) return bad('not an object');
   if (raw.v !== PROTOCOL_VERSION) return bad('version');
+  if (raw.type === 'reaction' && !validReaction(raw.kind, raw.targetId)) return bad('invalid reaction');
   const spec = HOST_REQUIRED[raw.type];
   if (!spec) return bad(`unknown type ${String(raw.type).slice(0, 16)}`);
   for (const [k, t] of Object.entries(spec)) if (!typeOk(raw[k], t)) return bad(`${raw.type}.${k} missing`);

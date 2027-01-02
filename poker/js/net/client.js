@@ -156,6 +156,10 @@ export class ClientSession extends Emitter {
 
   ack(seq) { if (Number.isSafeInteger(seq) && seq > 0) this._send({ type: 'ack', seq }); }
 
+  react(kind, targetId = null) {
+    return this._send({ type: 'reaction', kind, targetId });
+  }
+
   /** Chat (rate-limited here too, so the host never has to drop our messages). Returns false when limited. */
   chat(text) {
     const t = cleanChat(text);
@@ -215,6 +219,7 @@ export class ClientSession extends Emitter {
         this.emit('stream', m);
         break;
       case 'presence': this.emit('presence', m.players); break;
+      case 'reaction': this.emit('reaction', m); break;
       case 'chat': this.emit('chat', m); break;
       case 'speed': this.speed = m.speed; this.emit('speed', m.speed); break;
       case 'kicked':

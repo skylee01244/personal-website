@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   animSpeed: 1,           // 0.5 | 1 | 1.5 | 2 | 3, or 0 = instant
   fourColor: false,       // four-colour deck (renderer)
   sound: true,            // sound effects (renderer)
+  reactions: true,        // emoji, animated throws and victory dances
   haptics: true,          // navigator.vibrate(10) when it is your turn
   confirmFold: true,      // ask before folding when checking is free
   showPotOdds: true,      // practice aid: pot odds on your turn
@@ -25,7 +26,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoSkip: false,        // single player: skip (fast-forward) the rest of a hand as soon as you fold (QA-01)
 });
 
-const BOOL_KEYS = ['fourColor', 'sound', 'haptics', 'confirmFold', 'showPotOdds', 'showM', 'showHints', 'sidePanel', 'shotClock', 'autoSkip'];
+const BOOL_KEYS = ['fourColor', 'sound', 'reactions', 'haptics', 'confirmFold', 'showPotOdds', 'showM', 'showHints', 'sidePanel', 'shotClock', 'autoSkip'];
 
 /** Validate/normalise a (possibly partial or corrupt) settings object. */
 export function normaliseSettings(input) {
@@ -97,6 +98,7 @@ export function renderSettingsForm(settings, { groups = ['display', 'aids', 'tab
       field('Animation speed', controls.animSpeed),
       bindToggle('fourColor', 'Four-colour deck', 'Blue diamonds and green clubs'),
       bindToggle('sound', 'Sound effects'),
+      bindToggle('reactions', 'Table reactions', 'Show emoji, throws and dances'),
       bindToggle('haptics', 'Vibrate on your turn', 'Phones that support it'),
       bindToggle('autoSkip', 'Auto-skip hands after I fold', 'Practice vs bots: the rest of the hand plays instantly'),
     ));

@@ -1,4 +1,4 @@
-import { cleanAvatar, TONES } from '../config/avatar.js';
+import { cleanAvatar, TONES, botAvatar } from '../config/avatar.js';
 import { drawPortrait } from './portrait.js';
 // Procedural stick-figure players.
 //
@@ -117,10 +117,7 @@ export class Stickman {
       this.accent = accentFor(id);
     }
     const seed = Number.isInteger(info.avatar?.seed) ? info.avatar.seed : this.seed;
-    this.avatar = cleanAvatar(info.avatar?.face ? info.avatar : {
-      tone: (seed >>> 3) % 6, color: (seed >>> 7) % 5, cut: (seed >>> 11) % 7,
-      face: seed & 1 ? 'female' : 'male',
-    });
+    this.avatar = info.avatar?.face ? cleanAvatar(info.avatar) : botAvatar(seed);
     this.skin = TONES[this.avatar.tone];
     this.name = info.name || '';
     this.profile = info.profile || null;

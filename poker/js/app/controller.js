@@ -1257,6 +1257,9 @@ export class GameSession {
       visibility, alerts, hooks: { onError: (err, info) => this._onError(err, info) },
     };
     if (single) {
+      const { mountReactions } = await import('../ui/reactions.js');
+      if (this.destroyed) return;
+      this._gameOffs.push(mountReactions(ui, () => renderer));
       // QA-05: single player saves at every hand end and may continue a saved tournament (once)
       opts.saveStore = makeSaveStore();
       if (this.resume) { opts.resume = this.resume; this.resume = null; }

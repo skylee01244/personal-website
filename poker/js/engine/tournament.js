@@ -21,6 +21,7 @@
 //       ...animate / show the rest...
 //     }
 
+import { botAvatar } from '../config/avatar.js';
 import { getPreset, levelsFor, chipUnitFor, chipUnitForLevel } from '../config/structures.js';
 import { FieldModel, makeBotPlayer, estimateRank, computePayouts, drawStack } from './field.js';
 import { createRng } from './rng.js';
@@ -189,6 +190,10 @@ export class TournamentDirector {
   createBots(count, reservedNames = []) {
     for (const name of reservedNames) this._usedNames.add(name);
     const out = [];
+    const usedCuts = new Set();
+    // On a regular six-handed or larger practice table, sample each group
+    // once and draw the remaining names freely. Seats are shuffled separately.
+    const groups = this.preset.practice && count >= 5 ? ['KR','JP','CN'] : [];
     const late = (this.preset.startLevel || 1) > 1;
     // late starts (Day 2 / Final Day) bag whole chips of the first level's smallest denomination
     const round = chipUnitForLevel(this.preset.startLevel || 1);
@@ -196,7 +201,8 @@ export class TournamentDirector {
       const stack = late
         ? drawStack(this._fieldRng, this.preset.startingStack, { sigma: 0.55, minFrac: 0.2, maxFrac: 3.5, round })
         : this.preset.startingStack;
-      const p = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames, practice: this.preset.practice });
+      const p = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames, practice: this.preset.practice, nameGroup: groups[i] });
+      Object.assign(p.avatar, botAvatar(p.avatar.seed, usedCuts));
       out.push(p);
     }
     return out;

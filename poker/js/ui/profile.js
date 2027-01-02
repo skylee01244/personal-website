@@ -34,7 +34,22 @@ export function identity(settings, input) {
 function openProfile(settings, input) {
   const a = { ...settings.value('avatar') };
   const preview = h('canvas', { width: 128, height: 128, class: 'portrait', 'aria-hidden': 'true' });
-  const redraw = () => paintAvatar(preview, a);
+  const views = ['front', 'side', 'back'];
+  let angle = 0;
+  const rotate = h('button', { type: 'button', class: 'profile-turn', 'aria-label': 'Rotate avatar preview',
+    onclick: () => { angle = (angle + 1) % views.length; redraw(); } }, preview, h('span', { 'aria-hidden': 'true' }, '↻'));
+  const styles = HAIRSTYLES.map((text, i) => {
+    const image = h('canvas', { width: 128, height: 128, 'aria-hidden': 'true' });
+    return h('button', { type: 'button', class: 'cut', dataset: { cut: i },
+      onclick: () => { a.cut = i; redraw(); } }, image, text);
+  });
+  function redraw() {
+    paintAvatar(preview, a, views[angle]);
+    styles.forEach((button, i) => {
+      button.setAttribute('aria-pressed', String(a.cut === i));
+      paintAvatar(button.firstChild, { ...a, cut: i });
+    });
+  }
   redraw();
   const nickname = h('input', { class: 'input', id: 'profile-name', maxlength: 16, autocomplete: 'nickname',
     placeholder: 'Player', value: input?.value ?? settings.value('playerName') });
@@ -54,8 +69,11 @@ function openProfile(settings, input) {
     }));
     return field(title, h('div', { class: 'swatches', role: 'group', 'aria-label': title }, buttons));
   }
-  const cut = h('select', { class: 'input', 'aria-label': 'Hairstyle', onchange: () => { a.cut = Number(cut.value); redraw(); } },
-    HAIRSTYLES.map((text, i) => h('option', { value: i, selected: i === a.cut }, text)));
+  const cut = h('div', { class: 'cuts', role: 'group', 'aria-label': 'Hairstyle' }, styles);
+  const grooming = segmented({ name: 'Facial hair', value: a.beard || 0,
+    options: ['None','Stubble','Beard'].map((label, value) => ({ label, value })),
+    onChange: v => { a.beard = v; redraw(); },
+  });
   const dialog = h('dialog', { class: 'profile-modal', 'aria-label': 'Your profile' },
     h('form', { onsubmit: e => {
       e.preventDefault();
@@ -66,11 +84,13 @@ function openProfile(settings, input) {
     } },
     h('header', null, h('h2', null, 'Your profile'), h('button', { type: 'button', class: 'icon-btn',
       'aria-label': 'Close', html: iconSvg('close'), onclick: () => dialog.close() })),
-    h('div', { class: 'identity' }, preview, field(h('label', { for: nickname.id }, 'Display name'), nickname)),
-    field('Appearance', face), field('Hairstyle', cut),
-    swatches('color', 'Hair colour', HAIR_COLORS, ['Black', 'Brown', 'Auburn', 'Blond', 'Silver', 'Plum']),
-    swatches('tone', 'Skin tone', TONES, TONES.map((_, i) => 'Tone ' + (i + 1))),
-    h('button', { type: 'submit', class: 'btn btn--gold btn--block btn--lg' }, 'Save profile')));
+    h('div', { class: 'profile-scroll' },
+      h('div', { class: 'identity' }, rotate, field(h('label', { for: nickname.id }, 'Display name'), nickname)),
+      field('Appearance', face), field('Hairstyle', cut),
+      swatches('color', 'Hair colour', HAIR_COLORS, ['Black', 'Brown', 'Auburn', 'Blond', 'Silver', 'Plum']),
+      swatches('tone', 'Skin tone', TONES, TONES.map((_, i) => 'Tone ' + (i + 1))),
+      field('Facial hair', grooming)),
+    h('footer', null, h('button', { type: 'submit', class: 'btn btn--gold btn--block btn--lg' }, 'Save profile'))));
   dialog.onclose = () => dialog.remove();
   document.body.append(dialog);
   dialog.showModal();

@@ -1683,6 +1683,37 @@ kbd {
 @media (orientation: landscape) and (max-height: 520px) {
   .netwrap { left: auto; right: 6px; align-items: flex-end; }
 }
+/* Transient reactions stay on the table and never intercept poker actions. */
+.reaction-fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+.reaction-status { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+.netwrap { max-height: calc(100% - 12px); }
+.netbar, .reaction-open { flex-shrink: 0; }
+.reaction-open {
+  border: 1px solid #e5c98566; color: #ffdc93; background: #071d19eb;
+  border-radius: 50%; display: grid; place-items: center; width: 44px; height: 44px;
+}
+.netchat {
+  width: min(318px, calc(100vw - 16px)); max-width: 100%; overflow-y: auto; overscroll-behavior: contain;
+  grid-auto-rows: max-content; background: #102d27; padding: 10px; border: 1px solid #8fada03b;
+}
+.reaction-panel { grid-column: 1 / -1; display: grid; gap: 8px; }
+.reaction-panel button { border: 1px solid #fff1; background: #1e4239; border-radius: 10px; color: var(--text); font: 600 13px var(--font); min-height: 44px; }
+.reaction-panel .reaction-dance { background: #f5d28d; color: #271d0a; display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 16px; font-weight: 800; }
+.reaction-dance b { font: 900 23px system-ui; transform: rotate(-12deg); }
+.reaction-dance small { margin-left: auto; font-size: 13px; font-weight: 600; }
+.reaction-row { display: flex; gap: 4px; }
+.reaction-row button { flex: 1; min-width: 0; padding: 2px 0; }
+.reaction-row span { font-size: 23px; display: block; }
+.reaction-row .reaction-throw { padding: 5px 0; }
+.reaction-caption { font: 700 13px var(--font); color: #d5e8de; margin-top: 3px; }
+.netchat.is-targeting .netchat__opt { display: none; }
+.reaction-panel .reaction-target { display: flex; align-items: center; gap: 12px; padding: 0 12px; font-size: 16px; }
+.reaction-target canvas { border-radius: 50%; background: #2d5c51; width: 38px; height: 38px; }
+.reaction-target span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reaction-panel .reaction-back { background: transparent; color: #f4cf8f; }
+.reaction-panel button:focus-visible, .reaction-open:focus-visible { border-color: #ffda96; filter: brightness(1.13); }
+@media (hover: hover) { .reaction-panel button:hover, .reaction-open:hover { border-color: #ffda96; filter: brightness(1.13); } }
+@media (max-height: 520px) { .netchat { width: min(310px, calc(100vw - 225px)); } }
 /* Waiting room: what the host prepared */
 .join__info { margin: 8px 0 0; font-size: 13px; color: var(--text-3); text-align: center; }
 
@@ -1809,7 +1840,7 @@ html.is-game body { touch-action: none; }
 .identity .field, .identity input { min-width: 0; flex: 1; }
 .profile-modal {
   color: var(--text); padding: 20px; border-radius: 22px; border: 1px solid #dfcd9d47; background: #102d27;
-  width: min(410px, 94vw); max-height: calc(96svh - var(--safe-t) - var(--safe-b)); overscroll-behavior: contain;
+  width: min(466px, 96vw); max-height: calc(96svh - var(--safe-t) - var(--safe-b)); overscroll-behavior: contain;
 }
 .profile-modal::backdrop { background: #010d0bc9; }
 .profile-modal header { display: flex; align-items: center; justify-content: space-between; }
@@ -1817,7 +1848,25 @@ html.is-game body { touch-action: none; }
 .profile-modal .portrait { width: 86px; height: 86px; }
 .profile-modal .identity { margin: 8px 0 18px; }
 .profile-modal .input { font-size: 16px; color-scheme: dark; }
-.profile-modal option { background: #102d27; }
+.profile-modal form { display: flex; flex-direction: column; max-height: calc(96svh - 42px - var(--safe-t) - var(--safe-b)); }
+.profile-scroll { margin: 0 -6px; padding: 0 6px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #638377 transparent; }
+@media (min-height: 600px) {
+  .profile-scroll > .identity { position: sticky; top: 0; background: #102d27; z-index: 1; padding: 4px 0; }
+  .profile-scroll { scroll-padding-top: 98px; }
+}
+.profile-scroll > .field { margin-bottom: 12px; gap: 6px; }
+.profile-modal .identity { margin-bottom: 12px; }
+.profile-modal footer { padding-top: 8px; background: #102d27; }
+.profile-modal footer .btn { min-height: 48px; }
+.profile-turn { padding: 0; border: 0; background: transparent; position: relative; }
+.profile-turn span { background: var(--gold-hi); color: #14291f; font-size: 18px; line-height: 24px; width: 24px; border-radius: 50%; position: absolute; right: 0; bottom: 0; }
+.cuts { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 6px; }
+.cut { display: grid; justify-items: center; gap: 2px; background: #1c4037; padding: 4px 0 6px; border: 1px solid #ffffff14; border-radius: 12px; color: #d5e3dc; font: 600 12px var(--font); }
+.cut canvas { width: min(15vw, 60px); height: auto; border-radius: 50%; }
+.cut[aria-pressed=true] { background: #365344; border-color: #ffdc91; box-shadow: inset 0 0 0 1px #ffdc91; color: #ffe3a6; }
+@media (hover:hover) { .cut:hover { background: #35554b; } }
+@media (max-height: 550px) { .profile-modal { padding-block: 10px; } .profile-modal form { max-height: calc(96svh - 22px - var(--safe-t) - var(--safe-b)); } }
+@media (max-width: 350px) { .cut { font-size: 11px; } }
 .swatches { display: flex; justify-content: space-between; gap: 2px; }
 .swatch { border: 1px solid #ffffff4d; width: min(12vw,44px); min-height: 44px; border-radius: 50%; }
 .swatch[aria-pressed=true] { outline: 2px solid var(--gold-hi); outline-offset: 2px; }

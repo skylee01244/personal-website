@@ -72,27 +72,58 @@ export function pickProfile(rng) {
   return 'tag';
 }
 
-const NICKNAMES = [
-  'Miles', 'Priya', 'Ren', 'Jordan', 'Mateo', 'Amara', 'Sam', 'Noor', 'Hugo', 'Ivy', 'Kai', 'Inez',
-  'Luca', 'Quinn', 'Bo', 'Zara', 'Ari', 'Jo', 'Ada', 'Lena', 'Ezra', 'Max', 'Zoe', 'Jules', 'Ava',
-  'Jin', 'Val', 'Avery', 'Sami', 'Toni', 'Remy', 'Yuna', 'Ali', 'Dev', 'Sofia', 'Min', 'Ben', 'Leo',
-];
+// Short table names for narrow plates. Festival events retain their published
+// regional mix. Each practice draw consumes just one value from the field RNG.
+const PRACTICE_NAMES = Object.entries({
+  KR: 'Seo-jun Min-ji Ha-neul Ji-won Do-yun Ye-rin Si-woo Jae-min Eun-chae Hyun-woo Na-ri Su-bin Hye-jin Ji-hoon Sun-woo Tae-oh Bo-ra Joon-seo Yu-jin Min-seok Soo-ah Jae-won Chae-rin Seo-yeon So-ra Jun-ho Da-eun Hyeon-jin',
+  JP: 'Haruto Akari Kaito Sakura Sōta Hinata Yuzuki Daichi Yui Aoi Itsuki Haruka Kōhei Ayaka Kazuki Shiori Riku Natsuki Ryota Koharu Takumi Nanami Tsubasa Hikari',
+  CN: 'Xiaoyu Zihao Yuting Minghao Xinyi Wenjie Haoran Meilin Tianyu Yuchen Ruoxi Zihan Jiahao Jingyi Zhiwei Xiaohan Yifan Lihua Chenxi Yuxuan Xinyue Jianwei Qinghe Ziqi',
+  TW: 'Yu-Hsuan Chia-Lin Wei-Chen I-Ting',
+  HK: 'Ka-Yan Chun-Kit Wing-Yee Wai-Lun',
+  VN: 'Linh Quang Minh-Anh Bảo Ngọc Duy',
+  TH: 'Niran Ploy Mali Chai Kanya Narin',
+  IN: 'Ishaan Kavya Rohan Ananya Vihaan Diya',
+  PH: 'Luningning Paolo Tala Amihan',
+  ID: 'Putri Bima Aditya Sari',
+  BR: 'Thiago Luzia Caio Iara',
+  MX: 'Ximena Mateo Gael Lucía',
+  AR: 'Valentín Milagros',
+  TR: 'Deniz Ece Arda Leyla',
+  EG: 'Youssef Nour Salma Karim',
+  NG: 'Chidi Amara Temi Kelechi',
+  KE: 'Amani Njeri Wanjiku Baraka',
+  ZA: 'Thabo Zola',
+  FR: 'Élodie Bastien Maëlle Rémi',
+  IT: 'Lorenzo Giulia Enzo Chiara',
+  SE: 'Linnéa Sören Freja Nils',
+  PL: 'Zofia Łukasz',
+  ES: 'Inés Javier Alba Iker',
+  IE: 'Aoife Cian Niamh Ronan',
+  AU: 'Matilda Lachie Banjo Indie',
+  US: 'Marlowe Jackson Avery Sienna',
+  CA: 'Jasper Amélie',
+  GB: 'Otis Imogen Alfie Pippa',
+  // Occasional online handles alongside given names.
+  handle: 'RiverRat SeoulRoll LateReg TaroTilt PocketFox SlowBrew NoKicker KoiFlush AcePilot LowOrbit Turnip GGatsby SnapCall MochiBB OddDuck ColdDeck',
+}).flatMap(([code, list]) => list.split(' ').map(name => ({ name, country: code === 'handle' ? null : code })));
 
-function nickname(rng, used) {
-  const start = rng.int(NICKNAMES.length);
-  for (let i = 0; i < NICKNAMES.length; i++) {
-    const name = NICKNAMES[(start + i) % NICKNAMES.length];
-    if (!used?.has(name)) { used?.add(name); return { name, country: null }; }
-  }
-  return randomName(rng, used);
+function nickname(rng, used, group) {
+  const taken = new Set(Array.from(used || [], n => n.toLowerCase()));
+  const eligible = PRACTICE_NAMES.filter(entry => !taken.has(entry.name.toLowerCase()));
+  if (!eligible.length) return randomName(rng, used);
+  const preferred = group ? eligible.filter(entry => entry.country === group) : eligible;
+  const pool = preferred.length ? preferred : eligible;
+  const entry = pool[rng.int(pool.length)];
+  used?.add(entry.name);
+  return entry;
 }
 
 /**
  * A new bot player record ready for HoldemTable#seatPlayer.
  * avatar = { seed, country }: the renderer derives looks deterministically from the seed.
  */
-export function makeBotPlayer(rng, { id, stack, usedNames = null, profile, practice = false } = {}) {
-  const { name, country } = practice ? nickname(rng, usedNames) : randomName(rng, usedNames);
+export function makeBotPlayer(rng, { id, stack, usedNames = null, profile, practice = false, nameGroup } = {}) {
+  const { name, country } = practice ? nickname(rng, usedNames, nameGroup) : randomName(rng, usedNames);
   return {
     id,
     name,

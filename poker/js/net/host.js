@@ -13,6 +13,7 @@
 //   - each client gets the event stream redacted for its own seat by the controller (NetObserver.seat), and
 //     a player who busts becomes a spectator (seat null) before a bot can be moved into that seat.
 import { GameController, RemoteSeat, RemoteObserver, safeFallback } from '../app/controller.js';
+import { COOLDOWN, validReaction } from '../config/reactions.js';
 import { Emitter } from './emitter.js';
 import {
   PROTOCOL_VERSION, TokenBucket, MSG_RATE, CHAT_RATE, REJECT_TEXT, LIMITS,
@@ -340,6 +341,20 @@ export class HostSession extends Emitter {
     return true;
   }
 
+  react(kind, targetId = null) {
+    return this._react(this.hostPlayer, kind, targetId);
+  }
+
+  _react(player, kind, targetId) {
+    if (!validReaction(kind, targetId) || this._seatOf(player) == null || player.busted) return false;
+    if (targetId != null && (targetId === player.id || !this.gc.table.seats.some(s => s && s.id === targetId))) return false;
+    if (!player.reactionRate.take()) return false;
+    const message = { type: 'reaction', kind, targetId, fromId: player.id };
+    this._broadcast(message);
+    this.emit('reaction', message);
+    return true;
+  }
+
   /** Host chat line (shown to everyone, including the host's own UI via the 'chat' event). */
   chat(text) {
     const t = cleanChat(text);
@@ -520,6 +535,9 @@ export class HostSession extends Emitter {
         if (this.phase === 'lobby' && p.role === 'player' && p.ready !== msg.ready) { p.ready = msg.ready; this._lobbyChanged(); }
         break;
       case 'action': this._action(p, msg); break;
+      case 'reaction':
+        this._react(p, msg.kind, msg.targetId);
+        break;
       case 'chat':
         if (!p.chatRate.take()) { p.link.send({ type: 'error', code: 'chat-rate', message: 'Slow down a little.' }); break; }
         this._broadcastChat(p, msg.text);
@@ -668,6 +686,7 @@ export class HostSession extends Emitter {
     const p = {
       id: id || `p${++this._n}`, name, avatar, token, isHost, role, ready: false, connected: false, peerId: null,
       seatDriver: null, observer: null, busted: false, kicked: false, joinedOnce: false, lastHeard: 0,
+      reactionRate: new TokenBucket({ burst: 1, refillMs: COOLDOWN, now: this.now }),
       awaitingSnapshot: false, chatRate: new TokenBucket({ ...CHAT_RATE, now: this.now }),
     };
     p.link = new Link(this, p);
