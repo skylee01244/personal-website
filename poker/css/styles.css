@@ -447,7 +447,7 @@ kbd {
 .home__settings { color: #eee7d5; border: 1px solid #dfcd9d47; border-radius: 50%; }
 .home__info { color: #d1dfd9; font-size: 14px; flex-shrink: 0; }
 .portrait { display: block; width: 46px; height: 46px; flex-shrink: 0; border-radius: 50%; background: #264d43; border: 1px solid #d5b574b0; }
-.home__hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 4px 0 clamp(20px,5svh,64px); }
+.home__hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 4px 0 clamp(16px,3.7svh,56px); }
 .home__art { width: min(490px, 59svh, 92vw); margin: -2svh auto 0; }
 .hero-art { width: 100%; height: auto; display: block; overflow: visible; }
 .home__title { margin: 0; display: flex; flex-direction: column; gap: clamp(12px,2.2svh,26px); }
@@ -462,7 +462,7 @@ kbd {
 .home__kind::before,.home__kind::after { content: ""; width: 52px; height: 1px; background: linear-gradient(90deg, transparent, #e7c47f); }
 .home__kind::after { transform: scaleX(-1); margin-left: -.32em; }
 .home__tagline { margin: clamp(12px,2.4svh,25px) 0 0; color: #c2d7ce; font-size: clamp(15px,2svh,19px); }
-.modes { width: min(100%, 1000px); display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; }
+.modes { width: min(100%, 1140px); display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
 .mode {
   display: flex; align-items: center; gap: 16px; width: 100%; padding: 18px 22px; border-radius: 17px;
   min-height: clamp(86px,11svh,108px); text-align: left; color: #fff6df; font-family: inherit;
@@ -546,6 +546,32 @@ kbd {
   .mode--resume .mode__icon, .mode--resume .mode__chev { display: none; }
   .mode--resume { flex: 1; min-width: 0; }
   .resume__discard { padding: 0 6px; }
+}
+.mode--practice { background: linear-gradient(110deg,#205749,#163e35); border-color: #c6b577aa; }
+@media (min-width: 851px) and (max-width: 1190px) {
+  .modes .mode { padding-inline: 13px; gap: 10px; }
+  .modes .mode__chev { display: none; }
+}
+@media (max-width: 850px) and (min-width: 621px) and (orientation: landscape) and (min-height: 561px) {
+  .modes { grid-template-columns: 1fr 1fr; }
+  .home .home__art { width: min(40svh,300px); }
+}
+@media (max-width: 850px) and (orientation: portrait), (max-width: 620px) {
+  .home .home__art { width: min(70vw,32svh); }
+  .home.has-resume .home__art { width: min(54vw,19svh); }
+  .home .mode { min-height: clamp(60px,8.8svh,92px); }
+  .home.has-resume .mode { min-height: clamp(48px,7.5svh,80px); }
+}
+@media (max-width: 620px) and (max-height: 680px) {
+  .home .home__art { width: 24svh; }
+  .home.has-resume .home__art { width: 17svh; }
+  .home .modes { gap: 6px; }
+  .home .mode { min-height: 52px; padding-block: 6px; }
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  .modes .mode { padding-block: 4px; min-height: 44px; }
+  .modes .resume__discard { min-height: 44px; }
+  .home .modes { gap: 4px; }
 }
 /* ---- the entrance: the cards fan out, the chips settle, the words and choices rise. Plays once, on load. */
 @keyframes ha-fan { from { opacity: 0; transform: rotate(var(--ha-from, 0deg)) translateY(14px); } 35% { opacity: 1; } to { opacity: 1; transform: none; } }

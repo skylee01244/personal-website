@@ -38,10 +38,46 @@ async function goHome() {
   const mode = await ui.lobby.showHome();
   if (mode === 'resume') return goResume();
   if (mode === 'single') return goSingle();
+  if (mode === 'practice') {
+    history.pushState(null, '', '#practice');
+    return goPractice();
+  }
   if (mode === 'host') return goHost();
   if (mode === 'join') return goJoin();
   return undefined;
 }
+
+// Practice has its own screen and storage. A drill must never replace a saved tournament.
+let practice;
+async function goPractice() {
+  ui.showScreen('practice');
+  ui.setBusy('Preparing practice…');
+  try {
+    const { openPractice } = await import('./practice/ui.js');
+    if (ui.screen === 'practice') {
+      practice = openPractice(ui, leavePractice);
+    }
+  } catch (error) {
+    console.error('[practice]', error);
+    ui.setBusy(null);
+    await ui.overlays.alert({ title: 'Practice unavailable', message: 'Reload the page and try again.' });
+    leavePractice();
+  } finally {
+    ui.setBusy(null);
+  }
+}
+
+function leavePractice() {
+  practice?.destroy();
+  practice = null;
+  if (location.hash === '#practice') history.replaceState(null, '', location.pathname + location.search);
+  goHome();
+}
+
+window.addEventListener('hashchange', () => {
+  if (ui.screen === 'practice' && location.hash !== '#practice') leavePractice();
+  else if (ui.screen === 'home' && location.hash === '#practice') goPractice();
+});
 
 // ---------------------------------------------------------------- resume (QA-05, change 0011)
 // The single-player controller saves the tournament at every hand end (js/app/save.js). Home offers it back.
@@ -202,5 +238,6 @@ ui.on('leave', () => {
 const params = new URLSearchParams(location.search);
 const room = normaliseCode(params.get('room') || '');
 if (room) goJoin({ code: room });
+else if (location.hash === '#practice') goPractice();
 else goHome();
 document.documentElement.classList.add('is-ready');

@@ -393,7 +393,7 @@ export class Lobby extends Emitter {
 
   // ================================================================= HOME
 
-  /** Show the home screen. Resolves with the chosen mode: 'single' | 'host' | 'join' | 'resume'. */
+  /** Show the home screen. Resolves with the chosen mode: 'single' | 'practice' | 'host' | 'join' | 'resume'. */
   showHome() {
     this._show('home');
     this._homeResolve?.(null);
@@ -436,6 +436,7 @@ export class Lobby extends Emitter {
       h('nav', { class: 'modes', 'aria-label': 'Choose how to play' },
         this.resumeEl,
         mode('single', 'bot', 'Play solo', 'Choose your AI opponents', 'mode--primary mode--play'),
+        mode('practice', 'coach', 'Practice', 'Train your decisions', 'mode--practice'),
         mode('host', 'users', 'Host a table', 'Invite friends by link', 'mode--tile'),
         mode('join', 'join', 'Join a table', 'Enter a room code', 'mode--tile')),
       h('p', { class: 'home__foot' }, 'Play money only', h('span', { 'aria-hidden': 'true' }, '◆'), 'No account needed'));

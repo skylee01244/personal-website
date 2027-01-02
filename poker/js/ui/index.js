@@ -16,7 +16,7 @@ import { mRatio, bbValue, ordinal, krwCompact } from './format.js';
 
 export { presetTitle, presetShortName, buildGameConfig } from './lobby.js';
 
-export const SCREENS = Object.freeze(['home', 'setup', 'host', 'join', 'game']);
+export const SCREENS = Object.freeze(['home', 'setup', 'host', 'join', 'game', 'practice']);
 
 /** Layouts where the hand-history side panel can be shown (keep in sync with css/styles.css). */
 export const WIDE_MQ = '(min-width: 1100px) and (min-height: 600px)';
