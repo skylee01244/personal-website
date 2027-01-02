@@ -1,0 +1,36 @@
+.accessories {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.accessory {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  padding: 4px 0 7px;
+  border: 1px solid #ffffff14;
+  border-radius: 12px;
+  background: #1c4037;
+  color: #d5e3dc;
+  font: 600 12px var(--font);
+}
+.accessory canvas { width: min(15vw, 56px); height: auto; border-radius: 50%; }
+@media (hover: hover) { .accessory:hover { background: #35554b; } }
+.accessory[aria-pressed=true] {
+  background: #365344;
+  color: #ffe3a6;
+  border-color: #ffdc91;
+  box-shadow: inset 0 0 0 1px #ffdc91;
+}
+.accessory[aria-pressed=true]::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 5px;
+  height: 10px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+@media (max-width: 350px) { .accessory { font-size: 11px; } }

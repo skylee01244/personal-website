@@ -1,0 +1,27 @@
+/* Shared quick chat panel. The chat options keep their own two-column grid. */
+.netchat { min-height: 0; touch-action: pan-y; }
+.reaction-panel .reaction-caption { font-size: 12px; color: #b8cfc7; letter-spacing: .02em; }
+.reaction-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
+.reaction-grid .reaction-throw, .reaction-grid .reaction-dance {
+  display: grid; justify-items: center; align-content: center; gap: 3px;
+  padding: 6px 1px; min-height: 58px; font: 700 13px/1.1 var(--font);
+}
+.reaction-grid span, .reaction-peek span { display: grid; place-items: center; height: 25px; font-size: 22px; }
+.reaction-grid [data-reaction="dance"] span { font: 950 24px/1 system-ui; transform: rotate(-12deg); }
+.reaction-grid .reaction-dance { background: #483a28; color: #ffe2ad; border-color: #ffce792e; }
+.reaction-panel .reaction-peek {
+  display: flex; align-items: center; gap: 9px; padding: 6px 11px;
+  color: #241c0d; background: #f5d28d; font-weight: 800;
+}
+.reaction-peek small { margin-left: auto; font-size: 12px; font-weight: 600; }
+.reaction-panel .peek-note { color: #c0d3cc; text-align: center; padding: 3px; }
+.reaction-panel button:active { transform: scale(.97); }
+.reaction-panel button:focus-visible { outline: 2px solid #ffdc93; outline-offset: 1px; }
+@media (max-height: 520px) {
+  .reaction-panel { gap: 5px; }
+  .reaction-grid .reaction-dance, .reaction-grid .reaction-throw {
+    display: flex; justify-content: center; align-items: center; gap: 4px; min-height: 44px;
+    font-size: 12px;
+  }
+  .reaction-grid span { font-size: 18px; }
+}

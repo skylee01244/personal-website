@@ -145,6 +145,7 @@ export class GameController {
     this.handNo = 0;
     this.stats = { biggestPot: 0, peakStack: 0, bestScore: -1, bestHand: null, potsWon: 0 };
     this._finishes = new Map(); // id -> { place, payout }
+    this.awayIds = new Set(); // ephemeral, keyed to a player and never a reusable seat
     this._bank = new Map();     // seat id -> time bank ms (shot clock)
     this._timers = new Set();
     this._waiters = new Set();
@@ -263,6 +264,7 @@ export class GameController {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    this.hooks.cancelRebuys?.();
     for (const d of this.drivers) { try { d && d.cancel && d.cancel(); } catch { /* ignore */ } }
     for (const v of this.localViews) { try { v.destroy(); } catch { /* ignore */ } }
     for (const off of this._offs.splice(0)) { try { off(); } catch { /* ignore */ } }
@@ -703,6 +705,17 @@ export class GameController {
     this._check();
   }
 
+  setAway(id, on) {
+    const seat = this.table?.seats.findIndex(p => p && p.id === id);
+    if (this._destroyed || seat == null || seat < 0 || !this.drivers[seat] || this.drivers[seat].kind === 'bot') return false;
+    if (on) {
+      this.awayIds.add(id);
+      // A pending prompt resolves as null -> the same check/fold as a timed-out turn.
+      this.drivers[seat].cancel?.();
+    } else this.awayIds.delete(id);
+    return true;
+  }
+
   async _decide(seat, legal) {
     const driver = this.drivers[seat];
     const isBot = !driver || driver.kind === 'bot';
@@ -713,6 +726,12 @@ export class GameController {
     const rec = this.table.seats[seat];
     const who = rec ? `${rec.name} (seat ${seat + 1})` : `seat ${seat + 1}`;
     if (!driver) return sanitizeAction(safeFallback(legal), legal, { who });
+    if (!isBot && this.awayIds.has(rec?.id)) {
+      // Yield even at instant speed so the Back button can interrupt a solo run.
+      await this._sleep(450);
+      this._check();
+      if (this.awayIds.has(rec.id)) return safeFallback(legal);
+    }
 
     const s = this._settings();
     const ctx = {
@@ -730,7 +749,8 @@ export class GameController {
     }
 
     let action;
-    const ask = Promise.resolve().then(() => driver.getAction(view, legal, ctx)).catch((err) => {
+    const ask = Promise.resolve().then(() => !isBot && this.awayIds.has(rec?.id)
+      ? safeFallback(legal) : driver.getAction(view, legal, ctx)).catch((err) => {
       console.warn(`[poker] ${who}: getAction failed; checking/folding`, err);
       return safeFallback(legal);
     });
@@ -808,10 +828,44 @@ export class GameController {
     }
 
     // ---- tournament director: busts, field, refills, levels
-    const tevents = this.td.onHandEnd(handEnd, table.seats);
+    const rebuys = await this._rebuys(handEnd);
+    const tevents = this.td.onHandEnd(handEnd, table.seats, rebuys);
     for (const e of tevents) await this._tournamentEvent(e, tevents);
+    if (rebuys?.size) for (const o of this.observers) await this._snapshotTo(o, false);
     await this._status();
     this._autosave(); // QA-05: the safe point between hands
+  }
+
+  // A play-chip refill happens only after the hand and its history are
+  // final, before the director can rank a bust or award a heads-up win.
+  async _rebuys(handEnd) {
+    if (this.mode !== 'host' || !this.hooks.offerRebuys || !handEnd.busted?.length) return null;
+    const table = this.table, stack = this.td.preset.startingStack;
+    const eligible = handEnd.busted.filter(({ seat, id }) => {
+      const p = table.seats[seat];
+      return p?.id === id && p.kind !== 'bot' && p.stack === 0;
+    });
+    if (!eligible.length) return null;
+    const clock = this.td.pace.mode === 'clock';
+    if (clock) this.td.pause(this.clock.now());
+    try {
+      // During the offer a reconnect can receive a safe snapshot right away.
+      await this._endBatch();
+      await this._settle();
+      const accepted = await this.hooks.offerRebuys(eligible, stack);
+      this._check();
+      const applied = new Set();
+      for (const {id, seat} of eligible) {
+        if (!accepted.has(id)) continue;
+        const player = table.removePlayer(seat);
+        table.seatPlayer(seat, { ...player, stack });
+        applied.add(id);
+      }
+      return applied;
+    } finally {
+      this._inBatch = true;
+      if (clock && !this._paused && !this._hidden()) this.td.resume(this.clock.now());
+    }
   }
 
   _heroSeated() {
@@ -850,6 +904,7 @@ export class GameController {
           this.table.removePlayer(seat);
           this.drivers[seat] = null;
         }
+        this.awayIds.delete(e.id);
         this._finishes.set(e.id, { place: e.place, payout: e.payout });
         await this._deliver(seat >= 0 ? { ...e, seat } : { ...e }, meta);
         // The busted player's viewers become spectators: a bot moved into that seat later (seatFill) must
@@ -1265,6 +1320,11 @@ export class GameSession {
       if (this.resume) { opts.resume = this.resume; this.resume = null; }
     }
     this.controller = this.createController ? this.createController(opts) : new GameController(opts);
+    if (single) {
+      const { mountAway } = await import('../ui/away.js');
+      if (this.destroyed) return;
+      this._gameOffs.push(mountAway(ui, () => renderer, null, this.controller));
+    }
     window.__pokerGame = this.controller; // debugging aid (console / e2e)
     try { this.sessionHooks.onController?.(this.controller); } catch (err) { console.error('[poker] onController hook failed', err); }
   }

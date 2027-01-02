@@ -21,7 +21,6 @@
 //       ...animate / show the rest...
 //     }
 
-import { botAvatar } from '../config/avatar.js';
 import { getPreset, levelsFor, chipUnitFor, chipUnitForLevel } from '../config/structures.js';
 import { FieldModel, makeBotPlayer, estimateRank, computePayouts, drawStack } from './field.js';
 import { createRng } from './rng.js';
@@ -201,8 +200,7 @@ export class TournamentDirector {
       const stack = late
         ? drawStack(this._fieldRng, this.preset.startingStack, { sigma: 0.55, minFrac: 0.2, maxFrac: 3.5, round })
         : this.preset.startingStack;
-      const p = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames, practice: this.preset.practice, nameGroup: groups[i] });
-      Object.assign(p.avatar, botAvatar(p.avatar.seed, usedCuts));
+      const p = makeBotPlayer(this._fieldRng, { id: this._newId(), stack, usedNames: this._usedNames, usedCuts, practice: this.preset.practice, nameGroup: groups[i] });
       out.push(p);
     }
     return out;
@@ -292,7 +290,7 @@ export class TournamentDirector {
    * Call after every hand with the engine's handEnd event and the table's seats
    * (after or before removing busted players: zero stacks count as empty).
    */
-  onHandEnd(handEnd, tableSeats) {
+  onHandEnd(handEnd, tableSeats, rebuys = null) {
     if (!this._registered) throw new Error('onHandEnd: call registerTablePlayers first');
     if (this._ended) return [];
     const ev = [];
@@ -309,6 +307,12 @@ export class TournamentDirector {
     let heroOut = false;
     for (const b of (handEnd && handEnd.busted) || []) {
       if (this._finishedIds.has(b.id)) continue;
+      // A friends-table rebuy adds play chips to the same participant.
+      // Keep the original standings, field size and payouts intact.
+      if (rebuys?.has(b.id) && seats[b.seat]?.id === b.id && seats[b.seat].stack === this.preset.startingStack) {
+        this.totalChips += this.preset.startingStack;
+        continue;
+      }
       this._recordFinish(b.id, b.name, ev);
       if (this.heroId !== null && b.id === this.heroId) heroOut = true;
       this._milestones(ev);

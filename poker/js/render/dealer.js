@@ -5,6 +5,21 @@
 
 import { Stickman } from './stickman.js';
 
+// Along each bone x runs from 0 to 100. The transverse axis stays in
+// hundredths of a body unit, so a long reach never inflates the muscles.
+let uniform;
+function armArt() {
+  return uniform ||= {
+    bicep: new Path2D('M16-27C38-30 45-47 66-42Q82-38 91-22C117-22 116 20 98 22Q86 23 76 32C58 42 39 36 17 28Z'),
+    contour: new Path2D('M37 25Q64 31 79 13Q82 6 94 5L103 15Q95 22 84 22Q60 42 37 30Z'),
+    highlight: new Path2D('M39-22Q56-43 72-31Q58-32 48-20Z'),
+    sleeve: new Path2D('M-12-19Q-4-36 28-33L29 35Q-14 41-16 7Z'),
+    cuff: new Path2D('M22-35Q32 1 22 35L35 37Q47 1 35-38Z'),
+    forearm: new Path2D('M-1-20C23-33 47-28 61-22L94-14L94 14C52 19 42 34 11 25Q-18 19-12-6'),
+    underside: new Path2D('M-6 4Q23 24 44 16L83 10Q48 21 28 24Q0 26-6 4Z'),
+  };
+}
+
 export class Dealer extends Stickman {
   constructor() {
     super({ id: 'dealer-figure', name: 'Dealer', profile: null, kind: 'dealer',
@@ -28,6 +43,53 @@ export class Dealer extends Stickman {
   }
 
   _shirtColors() { return { fill: '#f3f0e8', edge: '#8f8a80' }; }
+
+  // The dealer shares the same shoulder, elbow and card contact points as
+  // Stickman. Draw a fitted short sleeve, flexed upper arm and tapered wrist.
+  drawArms(ctx) {
+    const { b, sA, sB, arms } = this.sk;
+    const art = armArt();
+    ctx.save();
+    ctx.globalAlpha = this.alpha * (1 - .45 * this.dim);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.strokeStyle = '#30212a';
+    ctx.lineWidth = 4.5;
+    const paint = (path, fill, outline = false) => {
+      ctx.fillStyle = fill;
+      ctx.fill(path);
+      if (outline) ctx.stroke(path);
+    };
+    const axis = (x, y, endX, endY, side) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.atan2(endY - y, endX - x));
+      ctx.scale(Math.hypot(endX - x, endY - y) / 100, side * b / 100);
+    };
+    for (let i = 0; i < 2; i++) {
+      const s = i ? sB : sA, { ex, ey, hx, hy } = arms[i];
+      const side = i ? -1 : 1;
+      axis(s.x, s.y, ex, ey, side);
+      paint(art.bicep, this.skin, true);
+      paint(art.contour, '#ad503c83');
+      paint(art.highlight, '#ffebbeaa');
+      paint(art.sleeve, this._shirtColors().fill, true);
+      paint(art.cuff, '#cdd2d8', true);
+      ctx.restore();
+      axis(ex, ey, hx, hy, side);
+      paint(art.forearm, this.skin, true);
+      paint(art.underside, '#ad503c83');
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(hx, hy, .22 * b, 0, 2 * Math.PI);
+      ctx.fillStyle = this.skin;
+      ctx.fill();
+      ctx.lineWidth = .065 * b;
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
 
   _drawShirtDetail(ctx) {
     const sk = this.sk, b = sk.b;

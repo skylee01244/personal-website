@@ -2,6 +2,7 @@
 // (js/ui/lobby.js) to HostSession / ClientSession, runs the client's game screen, and adds the in-game NET bar
 // (room code, who is online, reconnecting state, quick chat). Loaded lazily by js/main.js only when someone
 // hosts or joins, together with the vendored PeerJS.
+import { mountAway } from '../ui/away.js';
 import { mountReactions } from '../ui/reactions.js';
 import { h, safeStorage } from '../ui/dom.js';
 import { presetShortName } from '../ui/lobby.js';
@@ -43,6 +44,59 @@ function titleAlerts() {
 // In-game NET bar: room code, online count / connection state, retry, quick chat
 // =============================================================================================
 
+/** A modal only for the busted player. The rest of the room sees a small
+ * status line. Never let a stale local clock authorize a refill. */
+function mountBuyback(ui, session) {
+  let panel, ticker;
+  function clear() {
+    clearInterval(ticker);
+    panel?.remove();
+    panel = null;
+  }
+  function show({ offerId, stack, msLeft, eligible, names }) {
+    clear();
+    const amount = stack.toLocaleString();
+    if (msLeft <= 0) {
+      if (names?.length) ui.overlays.toast(names.join(', ')+' bought back in for '+amount+' chips'+(names.length > 1 ? ' each.' : '.'));
+      return;
+    }
+    const until = Date.now() + msLeft;
+    const remaining = h('span', { class:'rebuy-seconds' });
+    if (eligible) {
+      const reply = accept => {
+        if (!session.rebuy(offerId, accept)) {
+          ui.overlays.toast('Waiting for the host. Try again when connected.');
+          return;
+        }
+        yes.disabled = no.disabled = true;
+      };
+      const yes = h('button', { type:'button', class:'btn btn--gold', onclick:() => reply(true) }, 'Buy back in');
+      const no = h('button', { type:'button', class:'btn btn--ghost', onclick:() => reply(false) }, 'Finish here');
+      panel = h('dialog', { class:'rebuy-choice', 'aria-labelledby':'rebuy-title', oncancel:e => e.preventDefault() },
+        h('div', { class:'eyebrow' }, 'One buyback available'),
+        h('h2', { id:'rebuy-title' }, 'Stay at the table?'),
+        h('p', {}, 'Return with ', h('strong', {}, amount+' play chips'), ' in your seat for the next hand. No payment required.'),
+        h('div', { class:'rebuy-actions' }, yes, no),
+        h('small', {}, 'Your run ends in ', remaining, ' if you skip this choice.'));
+      document.body.append(panel);
+      panel.showModal();
+    } else {
+      panel = h('div', { class:'rebuy-wait', role:'status' }, 'Waiting for buyback decisions · ', remaining);
+      document.body.append(panel);
+    }
+    const tick = () => {
+      const seconds = Math.ceil((until-Date.now()) / 1000);
+      if (seconds <= 0) clear();
+      else remaining.textContent = seconds+' s';
+    };
+    ticker = setInterval(tick, 200);
+    tick();
+  }
+  const off = [session.on('rebuy', show), session.on('start', clear), session.on('end', clear),
+    session.on('state', status => { if (status !== 'game') clear(); })];
+  return () => { clear(); for (const stop of off) stop(); };
+}
+
 class NetBar {
   constructor(ui, { code, seatCount, onChat, onRetry, renderer, session }) {
     this.text = h('span', { class: 'netbar__text' });
@@ -55,7 +109,9 @@ class NetBar {
     this.wrap = h('div', { class: 'netwrap', dataset: { seats: seatCount } }, this.el, this.pop);
     const overlay = ui.getStage().querySelector('.stage__overlay') || ui.getStage();
     overlay.append(this.wrap);
+    this.disposeAway = mountAway(ui, renderer, session);
     this.disposeReactions = mountReactions(ui, renderer, session, this);
+    this.disposeBuyback = mountBuyback(ui, session);
   }
 
   set(state, text, { retry = false } = {}) {
@@ -65,7 +121,9 @@ class NetBar {
   }
 
   destroy() {
+    this.disposeAway();
     this.disposeReactions();
+    this.disposeBuyback();
     this.wrap.remove();
   }
 }
@@ -171,7 +229,8 @@ export class HostRoom {
       presetName: p ? presetShortName(p) : null,
       turnMs: tt.ms, bankMs: tt.bankMs,
       summary: [p ? presetShortName(p) : null, `${config.seatCount}-max`, config.format === 'mtt' ? `MTT of ${config.fieldSize}` : 'Sit & Go',
-        plural(bots, 'bot'), tt.ms ? `${tt.ms / 1000} s per turn` : null].filter(Boolean).join(' · '),
+        plural(bots, 'bot'), tt.ms ? `${tt.ms / 1000} s per turn` : null,
+        config.rebuy ? 'One free buyback per human' : null].filter(Boolean).join(' · '),
     });
   }
 

@@ -31,10 +31,18 @@ export class Hud extends Emitter {
       hero: cell('hero', 'Your stack'),
     };
     this.badge = h('span', { class: 'hud__badge badge', hidden: true });
-    this.main = h('button', {
-      type: 'button', class: 'hud__main', 'aria-haspopup': 'dialog', 'aria-controls': 'panel-status',
+    // Two sibling controls. The transparent status button fills the stats area
+    // except at Paid, which opens the prize ladder in one tap.
+    this.statusButton = h('button', {
+      type:'button', class:'hud__status', 'aria-haspopup':'dialog', 'aria-controls':'panel-status',
       onclick: () => this.emit('expand'),
-    },
+    });
+    const paid = this.c.paid;
+    paid.el = h('button', {
+      type:'button', class:'hud__cell hud__paid', 'aria-haspopup':'dialog', 'aria-controls':'panel-info',
+      title:'Show payouts', 'aria-label':'Show payouts', onclick:()=>this.emit('payouts'),
+    }, paid.k, paid.v, h('span',{class:'hud__pay-icon',html:iconSvg('info',{size:14})}));
+    this.main = h('div', { class:'hud__main' }, this.statusButton,
     h('span', { class: 'hud__row hud__row--a' }, this.c.lvl.el, this.c.blinds.el, this.c.next.el),
     h('span', { class: 'hud__row hud__row--b' }, this.badge, this.c.field.el, this.c.avg.el, this.c.paid.el, this.c.hero.el));
 
@@ -160,7 +168,7 @@ export class Hud extends Emitter {
 
   _renderEmpty() {
     for (const c of Object.values(this.c)) c.v.textContent = '—';
-    this.main.setAttribute('aria-label', 'Tournament status');
+    this.statusButton.setAttribute('aria-label', 'Tournament status');
   }
 
   _render() {
@@ -186,6 +194,7 @@ export class Hud extends Emitter {
       setChildren(this.c.avg.v, h('span', { class: 'hud__avglbl' }, 'avg '), compact(s.avgStack),
         l ? h('span', { class: 'hud__avgbb' }, ` · ${bbLabel(s.avgStack, l.bb)}`) : null);
       // phones: "23 paid" next to the field (QA-06); wide: a labelled "Paid · 23 places" cell
+      this.c.paid.el.setAttribute('aria-label', 'Show payouts · '+chips(s.paidPlaces || 0)+' paid');
       setChildren(this.c.paid.v, s.paidPlaces
         ? [h('span', { class: 'ph' }, `${chips(s.paidPlaces)} paid`), h('span', { class: 'dt' }, plural(s.paidPlaces, 'place'))]
         : '—');
@@ -227,7 +236,7 @@ export class Hud extends Emitter {
         : hero && l && Number.isFinite(hero.stack) ? `your stack ${chips(hero.stack)}, ${bbLabel(hero.stack, l.bb)}` : '',
       badgeText,
     ].filter(Boolean).join('; ');
-    this.main.setAttribute('aria-label', `Tournament status: ${label}. Open details.`);
+    this.statusButton.setAttribute('aria-label', `Tournament status: ${label}. Open details.`);
     this._renderDetails();
   }
 
@@ -260,7 +269,8 @@ export class Hud extends Emitter {
       row('Players left', `${chips(s.playersLeft)} / ${chips(s.totalEntries)}`);
       row('Average stack', `${compact(s.avgStack)}${l ? ' · ' + bbLabel(s.avgStack, l.bb) : ''}`);
       if (Number.isFinite(s.heroRank)) row('Your rank', `${ordinal(s.heroRank)} of ${chips(s.playersLeft)}`);
-      if (s.paidPlaces) row('Places paid', chips(s.paidPlaces));
+      if (s.paidPlaces) row('Places paid', h('button',{type:'button',class:'status-payouts',
+        onclick:()=>this.emit('payouts')},chips(s.paidPlaces)+' · View payouts'));
       if (s.prizePool) row('Prize pool', s.practice ? chips(s.prizePool) + ' pts' : krw(s.prizePool));
       if (s.isFinalTable) row('Stage', 'Final table', 'stat--gold stat--wide');
       else if (s.isBubble) row('Stage', 'Bubble: the next elimination puts everyone in the money', 'stat--warn');

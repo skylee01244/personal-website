@@ -17,6 +17,8 @@
 //   stages, close to a real 1.5-day festival event.
 
 import { randomName } from './names.js';
+import { PRACTICE_NAMES } from '../config/cast.js';
+import { botAvatar } from '../config/avatar.js';
 
 export const HAZARD = Object.freeze({ P100: 0.003, ALPHA: 1.2, P_MIN: 0.0002, P_MAX: 0.12 });
 
@@ -74,39 +76,6 @@ export function pickProfile(rng) {
 
 // Short table names for narrow plates. Festival events retain their published
 // regional mix. Each practice draw consumes just one value from the field RNG.
-const PRACTICE_NAMES = Object.entries({
-  KR: 'Seo-jun Min-ji Ha-neul Ji-won Do-yun Ye-rin Si-woo Jae-min Eun-chae Hyun-woo Na-ri Su-bin Hye-jin Ji-hoon Sun-woo Tae-oh Bo-ra Joon-seo Yu-jin Min-seok Soo-ah Jae-won Chae-rin Seo-yeon So-ra Jun-ho Da-eun Hyeon-jin',
-  JP: 'Haruto Akari Kaito Sakura Sōta Hinata Yuzuki Daichi Yui Aoi Itsuki Haruka Kōhei Ayaka Kazuki Shiori Riku Natsuki Ryota Koharu Takumi Nanami Tsubasa Hikari',
-  CN: 'Xiaoyu Zihao Yuting Minghao Xinyi Wenjie Haoran Meilin Tianyu Yuchen Ruoxi Zihan Jiahao Jingyi Zhiwei Xiaohan Yifan Lihua Chenxi Yuxuan Xinyue Jianwei Qinghe Ziqi',
-  TW: 'Yu-Hsuan Chia-Lin Wei-Chen I-Ting',
-  HK: 'Ka-Yan Chun-Kit Wing-Yee Wai-Lun',
-  VN: 'Linh Quang Minh-Anh Bảo Ngọc Duy',
-  TH: 'Niran Ploy Mali Chai Kanya Narin',
-  IN: 'Ishaan Kavya Rohan Ananya Vihaan Diya',
-  PH: 'Luningning Paolo Tala Amihan',
-  ID: 'Putri Bima Aditya Sari',
-  BR: 'Thiago Luzia Caio Iara',
-  MX: 'Ximena Mateo Gael Lucía',
-  AR: 'Valentín Milagros',
-  TR: 'Deniz Ece Arda Leyla',
-  EG: 'Youssef Nour Salma Karim',
-  NG: 'Chidi Amara Temi Kelechi',
-  KE: 'Amani Njeri Wanjiku Baraka',
-  ZA: 'Thabo Zola',
-  FR: 'Élodie Bastien Maëlle Rémi',
-  IT: 'Lorenzo Giulia Enzo Chiara',
-  SE: 'Linnéa Sören Freja Nils',
-  PL: 'Zofia Łukasz',
-  ES: 'Inés Javier Alba Iker',
-  IE: 'Aoife Cian Niamh Ronan',
-  AU: 'Matilda Lachie Banjo Indie',
-  US: 'Marlowe Jackson Avery Sienna',
-  CA: 'Jasper Amélie',
-  GB: 'Otis Imogen Alfie Pippa',
-  // Occasional online handles alongside given names.
-  handle: 'RiverRat SeoulRoll LateReg TaroTilt PocketFox SlowBrew NoKicker KoiFlush AcePilot LowOrbit Turnip GGatsby SnapCall MochiBB OddDuck ColdDeck',
-}).flatMap(([code, list]) => list.split(' ').map(name => ({ name, country: code === 'handle' ? null : code })));
-
 function nickname(rng, used, group) {
   const taken = new Set(Array.from(used || [], n => n.toLowerCase()));
   const eligible = PRACTICE_NAMES.filter(entry => !taken.has(entry.name.toLowerCase()));
@@ -120,17 +89,19 @@ function nickname(rng, used, group) {
 
 /**
  * A new bot player record ready for HoldemTable#seatPlayer.
- * avatar = { seed, country }: the renderer derives looks deterministically from the seed.
+ * Both the initial lineup and later arrivals get a complete, seeded avatar.
  */
-export function makeBotPlayer(rng, { id, stack, usedNames = null, profile, practice = false, nameGroup } = {}) {
+export function makeBotPlayer(rng, { id, stack, usedNames = null, profile, practice = false, nameGroup, usedCuts } = {}) {
   const { name, country } = practice ? nickname(rng, usedNames, nameGroup) : randomName(rng, usedNames);
+  const style = profile || pickProfile(rng);
+  const seed = rng.int(2147483647);
   return {
     id,
     name,
     stack,
     kind: 'bot',
-    profile: profile || pickProfile(rng),
-    avatar: { seed: rng.int(2147483647), country },
+    profile: style,
+    avatar: { seed, country, ...botAvatar(seed, usedCuts, name) },
   };
 }
 

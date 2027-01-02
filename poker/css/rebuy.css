@@ -1,0 +1,24 @@
+.rebuy-option {
+  display:flex; align-items:center; gap:12px; margin-top:12px; padding:12px 0 0;
+  border-top:1px solid var(--line-soft); cursor:pointer;
+}
+.rebuy-option input { width:22px; height:22px; flex:none; accent-color:var(--gold); }
+.rebuy-option small { display:block; margin-top:4px; color:var(--text-2); line-height:1.4; }
+.rebuy-choice {
+  position:fixed; inset:0; margin:auto; width:min(380px,calc(100% - 32px));
+  max-height:calc(100% - 32px); overflow:auto; padding:22px; border:1px solid var(--line);
+  border-radius:var(--radius); color:var(--text); background:var(--panel); box-shadow:var(--shadow-2);
+  pointer-events:auto;
+}
+.rebuy-choice::backdrop { background:rgb(0 8 5 / 68%); }
+.rebuy-choice h2 { font-size:24px; margin:6px 0; }
+.rebuy-choice p, .rebuy-choice small { color:var(--text-2); line-height:1.45; }
+.rebuy-actions { display:flex; flex-wrap:wrap; gap:8px; margin:18px 0 10px; }
+.rebuy-actions button { flex:1 0 auto; min-height:44px; }
+.rebuy-choice strong, .rebuy-seconds { color:var(--gold-hi); font-variant-numeric:tabular-nums; }
+.rebuy-wait {
+  position:fixed; z-index:50; left:50%; transform:translateX(-50%); bottom:calc(var(--safe-bottom, 0px) + 18px);
+  width:max-content; max-width:90vw; padding:12px 16px; background:var(--panel);
+  color:var(--text); border:1px solid var(--line); border-radius:var(--radius);
+  box-shadow:var(--shadow-1); pointer-events:none; font-size:14px;
+}

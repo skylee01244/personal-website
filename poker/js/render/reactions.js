@@ -1,166 +1,187 @@
-import { REACTIONS, THROWS } from '../config/reactions.js';
-import { drawPortrait } from './portrait.js';
-import { TONES } from '../config/avatar.js';
+import { DANCES, REACTIONS, validReaction } from '../config/reactions.js';
+import { burst, ease, limit, prop, soaked, tau } from './reactionArt.js';
+import { adjacentSeats, character, peek, stageFor } from './reactionMoves.js';
 
-const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
-const tau = Math.PI * 2;
-const symbols = new Map([...REACTIONS,...THROWS].map(([k,emoji]) => [k,emoji]));
+const symbols = new Map(REACTIONS.map(([k,emoji]) => [k,emoji]));
+const dances = new Set(DANCES.map(([k]) => k));
+const response = { tomato:1.98, pie:1.98, chair:2.7, table:2.7, rose:2.35, water:8 };
+const release = .28, impact = .94;
 
-function emoji(c, symbol, x, y, size, angle = 0) {
+export function duration(kind,reduced) {
+  if (reduced) return 1.1;
+  if (dances.has(kind)) return 2.55;
+  if (kind==='peek') return 2.1;
+  return symbols.has(kind) ? 1.45 : impact+response[kind];
+}
+
+function emoji(c, symbol, x, y, size) {
   c.save();
-  c.translate(x, y);
-  c.rotate(angle);
   c.font = size + 'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
   c.textAlign = 'center';
   c.textBaseline = 'middle';
   c.shadowColor = '#071e1bd9';
   c.shadowBlur = 6;
-  c.fillText(symbol,0,0);
+  c.fillText(symbol,x,y);
   c.restore();
 }
 
-// A miniature of the sender. Alternate the planted leg and the kick,
-// counter-rotate the shoulders, then hold a large finger L over the brow.
-function dance(c, man, time, size) {
-  const beat = Math.sin(time * tau * 2.15);
-  const hop = Math.abs(beat);
-  const skin = TONES[man.avatar.tone];
-  const ink = '#171823';
-  c.scale(size / 120, size / 120);
-  c.lineJoin = c.lineCap = 'round';
-  function line(points, width, color) {
-    c.beginPath();
-    for (const [x,y] of points) c.lineTo(x,y);
-    c.strokeStyle = ink; c.lineWidth = width + 4; c.stroke();
-    c.strokeStyle = color; c.lineWidth = width; c.stroke();
+// A prop winds up in the sender's hand before following a ballistic arc.
+// A short tail tapers toward the release point. Limit lift near the top edge.
+function launch(c,kind,start,end,dir,t,size) {
+  const sw=ease((t-.15)/.14);
+  const x=start.x+dir*start.k*(-4+44*sw), y=start.y+start.k*(-45+30*sw);
+  const u=limit((t-release)/(impact-release));
+  const lift=Math.min(140,Math.min(y,end.y)*.64,Math.hypot(end.x-x,end.y-y)*.34);
+  const point=p=>[x+(end.x-x)*p,y+(end.y-y)*p-4*lift*p*(1-p)];
+  const big=kind==='chair' || kind==='table';
+  const scale=(big?1.25:1)*size*(.66+.34*sw);
+  c.save();
+  if (u>0) for (let i=1;i<7;i++) {
+    const a=Math.max(0,u-i*.033);
+    const [xx,yy]=point(a);
+    c.beginPath(); c.arc(xx,yy,(7-i)*.024*size,0,tau);
+    c.fillStyle='#fff1ba94'; c.fill();
   }
-  // A spotlight separates the dancer from the seated pose underneath.
-  const glow = c.createRadialGradient(0,-2,6,0,-2,56);
-  glow.addColorStop(0, '#2c584b');
-  glow.addColorStop(1, '#08231e');
-  c.fillStyle = glow;
-  c.beginPath(); c.arc(0,-2,56,0,tau); c.fill();
-  c.lineWidth = 2; c.strokeStyle = '#ffda89'; c.stroke();
-  c.fillStyle = '#ffdf96'; c.font = 'bold 23px Georgia';
-  c.fillText('♪',30,-21+beat*4);
-  c.fillText('♫',-50,11-beat*4);
-  c.fillStyle = '#0007';
-  c.beginPath(); c.ellipse(0,50,29-hop*5,5,0,0,tau); c.fill();
-  const hip = [beat * 6,17 - hop * 8];
-  for (const side of [-1,1]) {
-    const lift = Math.max(0, beat * side);
-    const foot = [side * (12 + 29*lift), 46-32*lift];
-    line([hip,[side*(15 + 9*lift), 30 - 23*lift],foot],10,'#3c5160');
-    line([foot,[foot[0]+side*9,foot[1]-5*lift]],8,'#fff5d8');
-  }
-  c.translate(...hip); c.rotate(-beat*.2);
-  line([[7,-24],[28,-23+6*beat],[37,-34+11*beat]],9,skin);
-  line([[0,0],[0,-23]],25,man.accent.main);
-  line([[-8,-24],[0,-19],[8,-24]],3,man.accent.light);
-  drawPortrait(c,man.avatar,0,-43,19,'front',1,{cheer:1});
-  line([[-10,-22],[-34,-28],[-18,-50]],9,skin);
-  // The L is drawn in the foreground, with the other fingers curled.
-  line([[-18,-51],[-18,-75]],7,skin);
-  line([[-18,-52],[2,-52]],7,skin);
-  line([[-23,-51],[-23,-55]],6,skin);
-  line([[-28,-50],[-28,-53]],5,skin);
+  prop(c,kind,...point(u),scale,dir*(tau*(big?1:2)*u-.33*(1-sw)));
+  c.restore();
 }
 
-function toss(c, kind, start, end, age, reduced, size) {
-  const dx = end.x-start.x, dy = end.y-start.y;
-  const t = reduced ? 1 : Math.min(1,age/.73);
-  const lift = Math.min(Math.hypot(dx,dy)*.32,120,Math.min(start.y,end.y)*.8);
-  const point = u => [start.x + dx*u, start.y + dy*u - 4*lift*u*(1-u)];
-  if (t < 1) {
-    c.save();
-    c.strokeStyle = '#ffefc7ad'; c.lineWidth = 2.5; c.lineCap = 'round';
-    c.setLineDash([2,7]); c.beginPath();
-    for(let u=Math.max(0,t-.32);u<=t;u+=.012) c.lineTo(...point(u));
-    c.stroke(); c.restore();
-    emoji(c, symbols.get(kind), ...point(t), size, t*tau*Math.sign(dx || 1));
-    return;
-  }
-  const p = reduced ? 0 : (age-.73)/.68;
-  if (reduced || kind === 'rose') emoji(c,symbols.get(kind),end.x,end.y - size*.6 - p*26,size*1.1);
-  if (reduced) return;
-  c.translate(end.x,end.y);
-  const colors = kind === 'tomato' ? ['#ff512f','#cc2718','#ffb44e'] :
-    kind === 'rose' ? ['#ef305e','#ff8395','#ffdae4'] : ['#41b9ff','#b2edff','#ffffff'];
-  for (let i=0;i<17;i++) {
-    const a = tau*i/17, d = size*(.22 + (1.1+i%4*.3)*Math.sqrt(p));
-    c.fillStyle = colors[i%3];
-    c.beginPath();
-    c.ellipse(Math.cos(a)*d,Math.sin(a)*d + size*(1.7*p*p-.36*p),
-      size*(.08+i%3*.06)*(1-p), size*.08*(1-p), a+p*3, 0,tau);
-    c.fill();
-  }
-}
-
-// Lives outside the engine and animation queue. Re-read seat geometry every
-// frame so a rotation or moved seat cannot redirect a throw to another player.
-export function reactionLayer(stage, renderer) {
-  // All active players share one surface and one frame request, even on a
-  // full table. Keep neither a running timer nor a large buffer when idle.
-  const layer = document.createElement('canvas');
-  layer.className = 'reaction-fx';
+// Figure cues share the normal player layer, below the plates, stack labels
+// and cards. Moving props and emoji have a small independent overlay. The
+// demo also works with just the overlay and no poker renderer attached.
+export function reactionLayer(stage,renderer) {
+  const layer=document.createElement('canvas');
+  layer.className='reaction-fx';
   layer.setAttribute('aria-hidden','true');
-  const ctx = layer.getContext('2d');
-  const active = new Map();
-  let frame;
+  const ctx=layer.getContext('2d');
+  let active=[], frame, attached;
+  const poses=new Map();
+  const wet=new Map();
+  const hidden=new Set();
+  function restore() {
+    for (const man of hidden) man.reactionHidden=false;
+    hidden.clear();
+  }
+  function detach() {
+    restore();
+    if (attached?.drawReactions===drawBodies) {
+      attached.drawReactions=null;
+      // Also repaint a motionless table with idle animation turned off.
+      attached._lastDraw=0;
+      attached._wake();
+    }
+    attached=null;
+  }
   function clear() {
     cancelAnimationFrame(frame);
-    active.clear();
+    active=[];
+    poses.clear();
+    wet.clear();
+    detach();
     layer.remove();
-    layer.width = layer.height = 0;
+    layer.width=layer.height=0;
+  }
+  function drawBodies(c,boardVisible=true) {
+    const L=renderer()?.L;
+    if (!L) return;
+    c.save();
+    if (boardVisible && L.boardRect) {
+      const {x0,y0,x1,y1}=L.boardRect;
+      c.beginPath(); c.rect(0,0,L.W,L.H); c.rect(x0,y0,x1-x0,y1-y0); c.clip('evenodd');
+    }
+    for (const [man,q] of poses) {
+      if (man.walk) continue;
+      if (q.kind==='peek') peek(c,man,q.from,q.to,q.unit,q.t,q.adjacent,q.heroRect);
+      else character(c,man,q.spot,q.kind,q.t,q.dir);
+    }
+    c.restore();
   }
   function draw(now) {
-    const r = renderer(), L = r?.L;
+    const r=renderer(), L=r?.L;
     if (!L || document.hidden) return clear();
-    const size = clamp(L.u*1.6,35,62);
-    const dpr = Math.min(2,window.devicePixelRatio || 1);
-    const w = Math.round(L.W*dpr), h = Math.round(L.H*dpr);
-    if (layer.width !== w || layer.height !== h) { layer.width=w; layer.height=h; }
+    const size=limit(L.u*1.79,34,61);
+    const dpr=Math.min(2,window.devicePixelRatio || 1);
+    const w=Math.round(L.W*dpr), h=Math.round(L.H*dpr);
+    if (layer.width!==w || layer.height!==h) { layer.width=w; layer.height=h; }
     ctx.setTransform(dpr,0,0,dpr,0,0);
     ctx.clearRect(0,0,L.W,L.H);
-    for (const [id, effect] of active) {
-      const { targetId, kind, born, duration, reduced } = effect;
-      const age = Math.max(0,(now-born)/1000);
-      const actor = r.seats.find(s => s.occ && s.id === id);
-      const target = targetId && r.seats.find(s => s.occ && s.id === targetId);
-      if (age >= duration || !actor?.man || (targetId && !target)) {
-        active.delete(id);
-        continue;
-      }
-      const seat = L.seats[actor.seat];
-      const start = seat.head;
+    poses.clear();
+    wet.clear();
+    const seat=id=>r.seats.find(s=>s.occ && s.id===id && s.man && !s.leaving && !s.busted);
+    active=active.filter(effect=>{
+      const {fromId,targetId,kind,born,life,reduced}=effect;
+      const age=Math.max(0,(now-born)/1000);
+      if (age>=life) return false;
+      const actor=seat(fromId), target=targetId && seat(targetId);
+      if (!actor || (targetId && !target)) return false;
+      const S=L.seats[actor.seat], T=target && L.seats[target.seat];
+      const start=S.head, end=T?.head;
+      const dir=(end && Math.sign(end.x-start.x)) || (start.x<L.W/2 ? 1 : -1);
       ctx.save();
-      ctx.globalAlpha = Math.min(1,age*14,(duration-age)*5);
-      if (target) toss(ctx,kind,start,L.seats[target.seat].head,age,reduced,size);
-      else if (kind === 'dance') {
-        const d = clamp(size*2.65,96,156);
-        const x = seat.hero && L.heroCardsRect ? Math.min(start.x, L.heroCardsRect.x0-d*.47) : start.x;
-        const y = seat.hero ? Math.min(start.y,seat.plate.y-seat.plate.h/2-d*.48) : start.y;
-        ctx.translate(clamp(x,d*.5,L.W-d*.5),clamp(y,d*.62,L.H-d*.5));
-        dance(ctx,actor.man,reduced ? .09 : age,d);
+      ctx.globalAlpha=reduced?1:Math.min(1,age*14,(life-age)*6);
+      if (symbols.has(kind)) {
+        const up=start.y<size*1.9 ? 1 : -1;
+        const lift=reduced?0:Math.sin(Math.min(age*3.5,1)*Math.PI*.5)*.5+age*.32;
+        const y=limit(start.y+up*size*(.88+lift),size*.65,L.H-size*.65);
+        emoji(ctx,symbols.get(kind),limit(start.x,size*.58,L.W-size*.58),y,size*1.1);
+      } else if (dances.has(kind)) {
+        poses.set(actor.man,{kind,t:reduced ? .117 : age,dir:1,spot:stageFor(L,S)});
+      } else if (kind==='peek') {
+        if (reduced) emoji(ctx,'👀',start.x,start.y,size);
+        else poses.set(actor.man,{kind,t:age,from:start,to:{x:end.x,y:Math.max(L.u,end.y-L.u)},unit:L.u,
+          heroRect:S.hero ? L.heroCardsRect : null,
+          adjacent:adjacentSeats(actor.seat,target.seat,L.seats.length)});
+      } else if (reduced) {
+        prop(ctx,kind,end.x,limit(end.y-size*.65,size*.62,L.H-size*.62),size);
+      } else if (age<impact) {
+        const spot=stageFor(L,S);
+        if (age<release+.22) poses.set(actor.man,{kind:'throw',t:age,dir,spot});
+        launch(ctx,kind,spot,end,dir,age,size);
       } else {
-        const up = start.y < size * 1.9 ? 1 : -1;
-        const lift = reduced ? 0 : Math.sin(Math.min(age*3.5,1)*Math.PI*.5)*.5 + age*.32;
-        const y = clamp(start.y+up*size*(.88+lift),size*.65,L.H-size*.65);
-        emoji(ctx,symbols.get(kind),start.x,y,size*1.12);
+        const t=age-impact;
+        if (t<.59) burst(ctx,kind,end,t/.59,size);
+        // Long-lasting wet hair follows the regular animated figure. It
+        // never reserves the sender's next move or suppresses another dance.
+        if (kind==='water') {
+          const sk=target.man.sk;
+          const posed=T.b && sk?.headR>0;
+          wet.set(target.man,{head:posed?sk.head:end,r:posed?sk.headR:1.1*L.u,t});
+        } else {
+          // Fall into open space when a seat is on the edge of the screen.
+          const spot=stageFor(L,T);
+          const side=end.x<L.W*.21?1:end.x>L.W*.79?-1:dir;
+          poses.set(target.man,{kind,t,dir:side,spot});
+        }
       }
       ctx.restore();
-    }
-    if (!active.size) return clear();
-    frame = requestAnimationFrame(draw);
+      return true;
+    });
+    if (!active.length) return clear();
+    for (const [man,q] of wet) if (!poses.has(man)) soaked(ctx,q.head,q.r,q.t);
+    if (attached && (attached!==r || !poses.size)) detach();
+    if (poses.size && 'drawReactions' in r) {
+      restore();
+      for (const man of poses.keys()) {
+        man.reactionHidden=true;
+        hidden.add(man);
+      }
+      if (!attached) {
+        attached=r;
+        r.drawReactions=drawBodies;
+        r._wake();
+      }
+    } else if (poses.size) drawBodies(ctx);
+    frame=requestAnimationFrame(draw);
   }
-  function play({fromId, targetId, kind}) {
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const duration = reduced ? 1 : targetId ? 1.4 : kind === 'dance' ? 2.35 : 1.45;
-    if (!active.size) {
+  function play({fromId,targetId,kind}) {
+    if (!validReaction(kind,targetId) || fromId===targetId) return;
+    const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!active.length) {
       stage.append(layer);
-      frame = requestAnimationFrame(draw);
+      frame=requestAnimationFrame(draw);
     }
-    active.set(fromId,{targetId,kind,born:performance.now(),duration,reduced});
+    // A splash refreshes existing wet hair on that seat on impact.
+    active.push({fromId,targetId,kind,born:performance.now(),life:duration(kind,reduced),reduced});
   }
-  return { play,clear };
+  return {play,clear};
 }

@@ -101,7 +101,7 @@ export function drawPortrait(c, a, x, y, r, view = 'front', facing = 1, mood = {
   }
   const shine = '#fff3cd60', shade = '#20101a55';
   function tiedHair() {
-    if (a.cut === 5) {
+    if (a.cut === 5 && !a.beanie) {
       const bx = side ? -25 : -3;
       oval(bx, -43, 20, 15, hair, ink);
       oval(bx-4, -47, 11, 6, shade);
@@ -110,7 +110,7 @@ export function drawPortrait(c, a, x, y, r, view = 'front', facing = 1, mood = {
     }
     if (a.cut === 8) {
       c.save();
-      c.translate(side ? -33 : back ? 13 : -23, -27);
+      c.translate(side ? -33 : back ? 13 : -23, a.beanie ? -12 : -27);
       if (!side && !back) c.rotate(.17);
       shape('M0 0C-43-15-14 62-31 76Q-19 77-13 65L-18 85Q14 52 0 0Z',hair);
       shape('M-16 9Q-13 35-19 53', null, shine, 4);
@@ -163,15 +163,63 @@ export function drawPortrait(c, a, x, y, r, view = 'front', facing = 1, mood = {
     }
     if (back) tiedHair();
   }
-  if (back) { c.restore(); return; }
+  // Use the same head coordinates for all three views, including the back of
+  // the hero's head. The headphones sit over the knit cuff and glasses arms.
+  function headgear() {
+    if (a.beanie) {
+      shape('M-44-12Q-48-53-13-56Q16-62 33-45Q46-33 44-11Z', '#99344a');
+      shape('M-35-25Q-32-46-15-49M-15-25Q-14-46-6-51M6-24Q6-41 3-48M28-22Q25-45 14-49', null, '#e26873', 3);
+      shape('M-43-26Q-5-36 43-26Q49-24 46-6Q45-2 39-4Q-1-12-39-4Q-46-2-46-8Q-49-23-43-26Z', '#c64756');
+      shape('M-38-21Q0-31 38-21', null, '#fa9587', 3);
+      shape('M-37-16V-9M-29-18V-11M-21-19V-12M-13-20V-13M-5-20V-13M3-20V-13M11-20V-13M19-19V-12M27-18V-11M35-16V-9', null, '#7d203e', 2.3);
+      if (!back) {
+        c.save(); c.translate(side ? 22 : 0, -17);
+        shape('M-9-9H9V9H-9Z','#f6cf88',ink,1.5);
+        shape('M0-6C-11 1-4 5-1 2L-3 6H3L1 2C4 5 11 1 0-6Z',ink,null);
+        c.restore();
+      }
+    }
+    if (a.headphones) {
+      const top = a.beanie ? -56 : cut ? -49 : -39;
+      c.save();
+      c.translate(side ? -10 : 0, 0);
+      c.scale(1, -top / 50);
+      const band = side ? 'M-2 3Q-13-29 7-50' : 'M-44 4Q-49-50 0-50Q49-50 44 4';
+      shape(band, null, '#101723', 10);
+      shape(band, null, '#7893a7', 4);
+      c.restore();
+      for (const px of side ? [-10] : [-42, 42]) {
+        const width = side ? 15 : 10;
+        oval(px, 6, width + 2, 18, '#141c27', ink);
+        oval(px, 5, width, 15, '#45c8c1', '#0e1d29');
+        oval(px, 5, width - 3, 12, '#223344');
+        oval(px - 2, -1, (width - 4) * .55, 2.3, '#92b8d4');
+      }
+    }
+  }
+  const shades = a.sunglasses || mood.shades;
+  if (back) {
+    if (shades) shape('M-34-4L-43-1V8M34-4L43-1V8',null,'#131e2d',5);
+    headgear();
+    c.restore();
+    return;
+  }
+  c.save();
   c.translate(side ? 17 : ((mood.look || 0) + (mood._lookT || 0)) * 4, (mood.lookDown || 0) * 4);
   if (female) {
     if (!side) oval(-21,14,7,3,'#da494e60');
     oval(side ? 0 : 21,14,7,3,'#da494e60');
   }
-  if (mood.shades) {
-    if (side) shape('M-21-2H18L16 9Q1 19-3 1H-21Z',ink);
-    else shape('M-32-3H32L27 9Q13 20 4 9L0 1L-4 9Q-13 20-27 9Z',ink);
+  if (shades) {
+    shape(side ? 'M-26-1L20-3' : 'M-34-3Q0 1 34-3',null,'#10141c',5);
+    for (const ex of side ? [8] : [-16, 16]) {
+      c.save(); c.translate(ex, 3);
+      if (ex < 0) c.scale(-1,1);
+      if (side) c.scale(.82,1);
+      shape('M-13-6Q0-11 15-7L12 4Q10 12-3 10Q-11 9-13-6Z','#14324a','#0c121c',3);
+      shape('M-8-3L0-5L-7 4ZM4-5L8-5L-2 6Z','#87d9f5',null);
+      c.restore();
+    }
   } else for (const ex of side ? [5] : [-15,15]) {
     c.save(); c.translate(ex, 4); if (ex < 0) c.scale(-1,1);
     if (male) shape('M-8-10L3-14L10-12L3-10L-7-6Z',ink,null);
@@ -194,6 +242,8 @@ export function drawPortrait(c, a, x, y, r, view = 'front', facing = 1, mood = {
   else if (mood.slump > .3) shape('M-7 25Q0 18 7 25',null,ink,2.8);
   else if (female) shape('M-10 20Q-3 21 0 19Q5 21 10 19Q1 33-10 20Z','#ad424f','#78323c',1.2);
   else shape(male ? 'M-8 21Q-1 25 8 19' : 'M-8 20Q0 28 8 20',null,ink,3);
+  c.restore();
+  headgear();
   c.restore();
 }
 

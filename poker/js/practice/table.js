@@ -22,7 +22,7 @@ export function table(spot, settings) {
   const {hero,board,opponents,pot} = spot;
   return h('div',{class:'pt-table'},
     h('div',{class:'pt-seats'},opponents.map(o=>h('div',{class:'pt-villain'+(o.folded?' pt-folded':'')},
-      h('div',{},portrait(botAvatar(hashString(o.name))), !o.folded && h('i',{class:'pt-backs'})),
+      h('div',{},portrait(botAvatar(hashString(o.name), undefined, o.name)), !o.folded && h('i',{class:'pt-backs'})),
       h('b',{},o.name),h('span',{},o.position+' · '+(o.folded?o.stack+' BB · Fold':o.stack===0?'All-in':o.stack+' BB'))))),
     h('div',{class:'pt-felt'},
       h('div',{class:'pt-pot'},h('i',{}),'Pot  '+pot+' BB'),

@@ -34,6 +34,7 @@ export const HOST_DEFAULTS = Object.freeze({
   maxGarbage: 30,         // invalid messages tolerated per connection
   maxDropped: 400,        // rate-limited messages tolerated per connection
   closeFlushMs: 250,      // let the last 'end' message leave before the transport closes
+  rebuyMs: 20000,         // one shared choice window for simultaneous busts
   msgRate: MSG_RATE,      // per-connection inbound token bucket (protocol.js)
 });
 
@@ -264,6 +265,9 @@ export class HostSession extends Emitter {
     this.result = null;
     this.stats = { garbage: 0, dropped: 0, rejected: 0 };
     this._n = 0;
+    this._rebuyId = 0;
+    this._offer = null;
+    this._usedRebuys = new Set();
     this._lobbyDirty = false;
     const host = this._addPlayer({ id: 'host', name: cleanName(hostName, 'Host'), isHost: true, role: 'player' });
     host.connected = true;
@@ -322,6 +326,7 @@ export class HostSession extends Emitter {
     p.link.send({ type: 'kicked', reason: 'host' });
     const peerId = p.peerId;
     p.kicked = true;
+    this._declineRebuy(p);
     this._unbind(p);
     if (this.phase === 'game' && p.seatDriver) {
       p.seatDriver.graceMs = 0;
@@ -337,6 +342,16 @@ export class HostSession extends Emitter {
     }
     this.emit('presence', { player: this._public(p), what: 'kicked' });
     this._lobbyChanged();
+    this._presenceChanged();
+    return true;
+  }
+
+  setAway(on) { return this._setAway(this.hostPlayer, on); }
+
+  _setAway(player, on) {
+    if (this._seatOf(player) == null || player.busted || typeof on !== 'boolean') return false;
+    if (this.gc.awayIds.has(player.id) === on) return true;
+    if (!this.gc.setAway(player.id, on)) return false;
     this._presenceChanged();
     return true;
   }
@@ -395,6 +410,7 @@ export class HostSession extends Emitter {
     if (Number.isFinite(tt.ms) && tt.ms >= 1) this.opts.turnMs = tt.ms;
     if (Number.isFinite(tt.bankMs) && tt.bankMs >= 0) this.opts.bankMs = tt.bankMs;
     this.gameConfig = cfg;
+    this._usedRebuys.clear();
     this.phase = 'game';
     this.result = null;
     this.gc = null;
@@ -421,6 +437,11 @@ export class HostSession extends Emitter {
     return {
       ...base,
       mode: 'host',
+      ...(this.gameConfig.rebuy === true ? { hooks: {
+        ...base.hooks,
+        offerRebuys: (busts, stack) => this._offerRebuys(busts, stack),
+        cancelRebuys: () => this._closeRebuys(true),
+      } } : {}),
       config: this.gameConfig,
       transport: this.transport,
       players,
@@ -473,6 +494,7 @@ export class HostSession extends Emitter {
   /** Close the room: everyone gets end { reason }, then the transport closes. */
   close(reason = 'closed') {
     if (this.closed) return Promise.resolve();
+    this._closeRebuys(true);
     this._broadcast({ type: 'end', reason });
     this.closed = true;
     this.phase = 'closed';
@@ -535,6 +557,10 @@ export class HostSession extends Emitter {
         if (this.phase === 'lobby' && p.role === 'player' && p.ready !== msg.ready) { p.ready = msg.ready; this._lobbyChanged(); }
         break;
       case 'action': this._action(p, msg); break;
+      case 'rebuy': this._answerRebuy(p, msg.offerId, msg.accept); break;
+      case 'away':
+        this._setAway(p, msg.on);
+        break;
       case 'reaction':
         this._react(p, msg.kind, msg.targetId);
         break;
@@ -603,6 +629,7 @@ export class HostSession extends Emitter {
     if (!gc.observers.includes(p.observer)) gc.addObserver(p.observer, { snapshot: false });
     gc.requestSnapshot(p.observer).then(() => {
       p.awaitingSnapshot = false;
+      if (this._offer?.deadline) this._sendRebuy(p);
       p.seatDriver?.resendTurn();
     });
   }
@@ -630,6 +657,7 @@ export class HostSession extends Emitter {
   }
 
   _bye(p, pc) {
+    this._declineRebuy(p);
     pc.playerId = null;
     this._disconnected(p, 'bye');
     setTimeout(() => this.transport.disconnect(pc.peerId), 50);
@@ -639,6 +667,78 @@ export class HostSession extends Emitter {
     if (this.phase !== 'game' || !p.seatDriver) { p.link.send({ type: 'error', code: 'not-seated' }); return; }
     const r = p.seatDriver.receive(msg);
     if (r !== 'ok') p.link.send({ type: 'error', code: r === 'stale' ? 'stale-action' : 'not-your-turn' });
+  }
+
+  // All choices are private until the shared window closes. Peers never
+  // supply a seat, a stack size or a timeout. Reconnects keep the deadline.
+  rebuy(offerId, accept) {
+    return this._answerRebuy(this.hostPlayer, offerId, accept);
+  }
+
+  _offerRebuys(busts, stack) {
+    const pending = new Set(busts.map(b => b.id).filter(id => {
+      const p = this.players.get(id);
+      return p?.role === 'player' && !p.kicked && !this._usedRebuys.has(id);
+    }));
+    if (!pending.size || this.phase !== 'game') return new Set();
+    return new Promise(resolve => {
+      const offer = this._offer = {
+        id: ++this._rebuyId, stack, pending, accepted: new Set(), resolve, deadline: null,
+      };
+      // Give the showdown animation a beat before covering the table.
+      offer.timer = setTimeout(() => {
+        if (this._offer !== offer) return;
+        offer.deadline = this.now() + this.opts.rebuyMs;
+        offer.timer = setTimeout(() => this._closeRebuys(), this.opts.rebuyMs);
+        for (const p of this._connected()) this._sendRebuy(p);
+        this._sendRebuy(this.hostPlayer);
+      }, this.speed > 0 ? 1000 : 0);
+    });
+  }
+
+  _sendRebuy(p) {
+    const o = this._offer;
+    if (!o?.deadline) return;
+    const msg = {
+      type:'rebuy', offerId:o.id, stack:o.stack, eligible:o.pending.has(p.id),
+      msLeft:Math.max(0, o.deadline - this.now()),
+    };
+    if (p.isHost) this.emit('rebuy', msg);
+    else p.link.send(msg);
+  }
+
+  _answerRebuy(p, offerId, accept) {
+    const o = this._offer;
+    if (!o?.deadline || this.phase !== 'game' || o.id !== offerId || typeof accept !== 'boolean'
+      || this.now() >= o.deadline || !o.pending.delete(p.id)) return false;
+    if (accept) o.accepted.add(p.id);
+    if (!o.pending.size) this._closeRebuys();
+    else this._sendRebuy(p);
+    return true;
+  }
+
+  _declineRebuy(p) {
+    const o = this._offer;
+    if (!o) return;
+    o.accepted.delete(p.id);
+    if (o.pending.delete(p.id) && !o.pending.size) this._closeRebuys();
+  }
+
+  _closeRebuys(cancel = false) {
+    const o = this._offer;
+    if (!o) return;
+    this._offer = null;
+    clearTimeout(o.timer);
+    if (cancel) o.accepted.clear();
+    const names = [];
+    for (const id of o.accepted) {
+      this._usedRebuys.add(id);
+      names.push(this.players.get(id).name);
+    }
+    const msg = { type:'rebuy', offerId:o.id, stack:o.stack, msLeft:0, eligible:false, names };
+    this._broadcast(msg);
+    this.emit('rebuy', msg);
+    o.resolve(o.accepted);
   }
 
   _broadcastChat(from, text) {
@@ -735,7 +835,7 @@ export class HostSession extends Emitter {
   }
 
   _public(p) {
-    return { id: p.id, name: p.name, role: p.role, seat: this._seatOf(p), connected: !!p.connected };
+    return { id: p.id, name: p.name, role: p.role, seat: this._seatOf(p), connected: !!p.connected, away: !!this.gc?.awayIds?.has(p.id) };
   }
 
   _gameInfo() {
@@ -744,6 +844,7 @@ export class HostSession extends Emitter {
       seatCount: c.seatCount || 9, speed: this.speed, turnMs: this.opts.turnMs, bankMs: this.opts.bankMs,
       presetName: (c.preset && (c.preset.name || c.preset.event)) || c.presetId || null,
       format: c.format || null, botCount: c.botCount ?? null,
+      rebuy: c.rebuy === true,
     };
   }
 
@@ -771,9 +872,11 @@ export class HostSession extends Emitter {
     if (this.phase !== 'game' || this.closed) return;
     const players = [...this.players.values()].map((p) => this._public(p));
     this._broadcast({ type: 'presence', players });
+    this.emit('tablePresence', players);
   }
 
   _endGame() {
+    this._closeRebuys(true);
     for (const p of this.players.values()) {
       if (p.seatDriver) { try { p.seatDriver.cancel(); } catch { /* ignore */ } }
       p.seatDriver = null;

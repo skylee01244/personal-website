@@ -159,6 +159,7 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
 
   // ------------------------------------------------------------------ wiring
   hud.on('expand', () => openPanel('status'));
+  hud.on('payouts', () => { info.showTab('payouts'); openPanel('info'); });
   hud.on('tool', (name) => {
     if (name === 'history' && matchMedia(WIDE_MQ).matches) {
       settings.set({ sidePanel: !settings.value('sidePanel') });
@@ -350,6 +351,7 @@ export function createUI(root, { presets = {}, levelsFor = null, settings: injec
         case 'finalTable':
           return overlays.banner('finalTable', opts.summary ? { subtitle: `${opts.summary.playersLeft} players left` } : {});
         case 'bust':
+          bus.emit('eliminated', e.id);
           if (e.id !== opts.heroId) overlays.toast(`${e.name} finished ${ordinal(e.place)}${e.payout ? ' · ' + krwCompact(e.payout) : ''}`, { icon: 'exit' });
           return undefined;
         case 'seatFill':

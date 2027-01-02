@@ -18,6 +18,7 @@ import {
 import { withStackSlots, fitPile } from './pile-layout.js';
 import { ChipArt, visualGroups, minDenomFor, discList, fmtAmount } from './chips.js';
 import { CardArt } from './cards.js';
+import { drawMoods } from './tableMoods.js';
 import { Stickman } from './stickman.js';
 import { Dealer, drawDeck, drawBurn, drawMuck } from './dealer.js';
 import { Effects, Pills, Plates, makeStyles, drawTurnRing, drawTurnPlate, drawThinkingBar, drawBubble } from './effects.js';
@@ -63,6 +64,9 @@ export const AMBIENT_FPS = 24;
 
 export class TableRenderer {
   constructor(canvas, opts = {}) {
+    this.drawReactions = null;
+    this.reducedMotion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.awayIds = new Set();
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
     this.opts = { seatCount: 9, heroSeat: 0, fourColor: false, speed: 1, sound: false, idle: true, showBB: false, autoResize: true, ...opts };
@@ -460,6 +464,8 @@ export class TableRenderer {
   }
 
   _resetHandVisuals(sv) {
+    sv.dizzy = 0;
+    if (sv.man) sv.man.sobbing = null;
     sv.revealP = 0; sv.revealed = false; sv.handLabel = null; sv.handWin = false; sv.win = 0; sv.badgePop = 0; sv.shoving = false;
     sv.pileHide = false; sv.betHide = false; sv.pileAlpha = 1;
     for (const cv of sv.cardsV) { cv.flip = 1; cv.fly = false; cv.lift = 0; }
@@ -1554,15 +1560,29 @@ export class TableRenderer {
       const sv = this.seats[k];
       if (sv && sv.occ) { sv.stack = stacks[k]; }
     }
+    const cry = [];
+    const expressive = this.opts.reactions !== false && !this.reducedMotion && this._fxOn;
     for (const b of e.busted || []) {
       const s = b.seat != null ? b.seat : this._seatOfId(b.id);
       const sv = this.seats[s];
+      if (expressive && sv?.occ && sv.allIn && sv.man) cry.push(sv.man);
       if (sv && sv.occ) { sv.busted = true; if (sv.man) this._tween(sv.man, 'slump', 1, 350); }
     }
     this.pots = this.pots.filter((p) => p.amount > 0);
     if (!this.pots.length) this.potV = [];
-    for (const sv of this.seats) { sv.bet = 0; }
-    await this._wait(250);
+    for (const sv of this.seats) {
+      sv.bet = 0;
+      if (expressive && sv.revealed && !sv.handWin && !sv.busted) {
+        sv.dizzy=0;
+        this._tween(sv,'dizzy',1,1200,Ease.linear);
+      }
+    }
+    if (cry.length) {
+      // One timeline even when several players bust together.
+      try {
+        await this._tw(1650,k=>{ for (const man of cry) man.sobbing=k; },Ease.linear);
+      } finally { for (const man of cry) man.sobbing=null; }
+    } else await this._wait(250);
     if (g !== this._gen) return;
     for (const sv of this.seats) { if (sv.man && !sv.busted && !sv.handWin) this._tween(sv.man, 'slump', 0, 400, Ease.inOutQuad, 600); }
   }
@@ -1701,7 +1721,7 @@ export class TableRenderer {
     this.anim.step(now);
     this.fx.update(dt);
     for (let i = this.chats.length - 1; i >= 0; i--) { this.chats[i].age += dt; if (this.chats[i].age > this.chats[i].life) this.chats.splice(i, 1); }
-    const animating = this.anim.moving || this.fx.motion || this.fly.length > 0 || this._walking();
+    const animating = this.anim.moving || this.fx.motion || this.fly.length > 0 || this._walking() || !!this.drawReactions;
     const idle = this.opts.idle;
     // plain waits (anim.busy without motion) still need frames to step the clock, at the ambient rate
     const ambient = this.turn != null || this.chats.length > 0 || idle || this.fx.active || this.anim.busy;
@@ -1767,7 +1787,10 @@ export class TableRenderer {
     this.fx.drawBursts(ctx);
 
     // 3. figures
-    for (const sv of this.seats) if (sv.occ && sv.man) sv.man.pose(L.seats[sv.seat], L.u, idleT);
+    for (const sv of this.seats) if (sv.occ && sv.man) {
+      sv.man.phone = this.awayIds.has(sv.id) && !sv.busted && !sv.man.walk && !sv.man.cheer;
+      sv.man.pose(L.seats[sv.seat], L.u, idleT);
+    }
     this.dealer.pose(this.dealer.seatEntry(L), L.u, idleT);
     // Players behind the rail. Seated: clipped by the rail line at their seat (see _drawBodyClipped).
     // Walking (bust / seat fill): clipped to everything outside the table oval, so the table hides
@@ -1802,6 +1825,8 @@ export class TableRenderer {
       if (L.seats[s].view === 'back') { sv.man.drawArms(ctx); sv.man.drawBody(ctx); } else { sv.man.drawBody(ctx); sv.man.drawArms(ctx); }
     }
     this.dealer.drawArms(ctx);
+    drawMoods(ctx,this.seats,L,idleT);
+    this.drawReactions?.(ctx, this.board.some(b=>b.state!=='none'));
 
     // 4. name plates, turn indicator
     for (const sv of this.seats) this._drawPlate(ctx, sv, t);
@@ -2114,7 +2139,7 @@ export class TableRenderer {
       const h = sv.man.sk.head;
       let frac = null;
       if (this.turn.deadline && this.turn.total) frac = (this.turn.deadline - Date.now()) / this.turn.total;
-      drawTurnRing(ctx, h.x, h.y, sv.man.sk.headR, frac, t);
+      if (!sv.man.reactionHidden && sv.man.sobbing == null) drawTurnRing(ctx, h.x, h.y, sv.man.sk.headR, frac, t);
       drawTurnPlate(ctx, P, frac, t);
     }
     let line2;

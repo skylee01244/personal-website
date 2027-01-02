@@ -6,9 +6,16 @@ export const REACTIONS = [
 ];
 export const THROWS = [
   ['tomato', '🍅', 'Tomato'], ['water', '💧', 'Splash'], ['rose', '🌹', 'Rose'],
+  ['chair', '🪑', 'Chair'], ['table', '🪵', 'Table'], ['pie', '🥧', 'Cream pie'],
 ];
+export const DANCES = [
+  ['dance', 'L', 'Take the L'], ['chicken', '🐔', 'Chicken'], ['shuffle', '🕺', 'Smug strut'],
+];
+export const PEEK = ['peek', '👀', 'Sneak a peek'];
+export const DIRECTED = [...THROWS, PEEK];
+export const SOLO = [...REACTIONS, ...DANCES];
 export const COOLDOWN = 1800;
 export function validReaction(kind, targetId) {
-  if (THROWS.some(([id]) => id === kind)) return typeof targetId === 'string' && targetId.length > 0 && targetId.length <= 64;
-  return targetId == null && (kind === 'dance' || REACTIONS.some(([id]) => id === kind));
+  if (DIRECTED.some(([id]) => id === kind)) return typeof targetId === 'string' && targetId.length > 0 && targetId.length <= 64;
+  return targetId == null && SOLO.some(([id]) => id === kind);
 }

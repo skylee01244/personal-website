@@ -154,7 +154,8 @@ export class InfoPanel {
 
   _renderPayouts() {
     const { payouts, prizePool, paidPlaces, entries } = this.data;
-    const practice = this.data.preset?.practice;
+    const p = this.data.preset;
+    const practice = p?.practice;
     const prize = n => practice ? chips(n) + ' pts' : krwCompact(n);
     const rows = normalisePayouts(payouts);
     if (!rows.length) {
@@ -165,6 +166,12 @@ export class InfoPanel {
     const paid = paidPlaces || rows[rows.length - 1].to;
     const minCash = rows[rows.length - 1].amount;
     setChildren(this.panes.payouts,
+      p?.gtdKRW ? h('div',{class:'payout-context'},
+        h('strong',{},'Incheon · '+p.event),
+        h('p',{},'Published guarantee '+krw(p.gtdKRW)+' · Buy-in '+krw(p.buyInKRW)),
+        h('p',{},'Estimated prizes for this simulation. The model pays about '+pct(p.paidFraction ?? .15,0)+
+          ' of entries and assumes '+pct(p.rake ?? .15,0)+' in fees. Actual payouts depend on entries and the organiser’s prize schedule.'),
+        h('a',{href:'https://somuchpoker.com/events-calendar/ip/2027/infinity-poker-incheon-2027-schedule-venue-and-event-guide',target:'_blank',rel:'noopener noreferrer'},'Incheon 2027 event guide ↗')) : null,
       h('div', { class: 'pay-summary' },
         h('div', null, h('span', null, 'Prize pool'), h('b', null, prize(pool))),
         h('div', null, h('span', null, 'Paid'), h('b', null, `${chips(paid)}${entries ? ' / ' + chips(entries) : ''}`)),
@@ -173,6 +180,6 @@ export class InfoPanel {
         h('thead', null, h('tr', null, h('th', null, 'Place'), h('th', null, 'Prize'), h('th', null, '% pool'))),
         h('tbody', null, rows.map((r) => h('tr', { class: r.from === 1 ? 'is-first' : null },
           h('td', null, placeLabel(r)), h('td', null, practice ? prize(r.amount) : krw(r.amount)), h('td', null, pool ? pct(r.amount / pool, 1) : '–')))))),
-      h('p', { class: 'info-note' }, practice ? 'Points are for practice only and have no cash value.' : 'Estimated tournament payouts.'));
+      h('p', { class: 'info-note' }, practice ? 'Points are for practice only and have no cash value.' : p?.gtdKRW ? 'Each row shows the prize per player in that finish range.' : 'Simulated tournament payouts.'));
   }
 }

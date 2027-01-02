@@ -2,7 +2,7 @@ import { h } from './dom.js';
 import { iconSvg } from './icons.js';
 import { field, segmented } from './controls.js';
 import { paintAvatar } from '../render/portrait.js';
-import { TONES, HAIRSTYLES, HAIR_COLORS } from '../config/avatar.js';
+import { ACCESSORIES, TONES, HAIRSTYLES, HAIR_COLORS } from '../config/avatar.js';
 
 const pencil = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 12-12 4 4-12 12-5 1zM13 7l4 4"/></svg>';
 
@@ -43,11 +43,23 @@ function openProfile(settings, input) {
     return h('button', { type: 'button', class: 'cut', dataset: { cut: i },
       onclick: () => { a.cut = i; redraw(); } }, image, text);
   });
+  const gear = Object.entries(ACCESSORIES).map(([key, label]) => {
+    const image = h('canvas', { width: 128, height: 128, 'aria-hidden': 'true' });
+    return h('button', { type: 'button', class: 'accessory', dataset: { accessory: key },
+      onclick: () => { a[key] = !a[key]; redraw(); } }, image, label);
+  });
   function redraw() {
     paintAvatar(preview, a, views[angle]);
+    // Show each option separately so a hat never hides the hair tiles.
+    const base = { ...a, sunglasses: false, headphones: false, beanie: false };
     styles.forEach((button, i) => {
       button.setAttribute('aria-pressed', String(a.cut === i));
-      paintAvatar(button.firstChild, { ...a, cut: i });
+      paintAvatar(button.firstChild, { ...base, cut: i });
+    });
+    gear.forEach(button => {
+      const key = button.dataset.accessory;
+      button.setAttribute('aria-pressed', String(!!a[key]));
+      paintAvatar(button.firstChild, { ...base, [key]: true });
     });
   }
   redraw();
@@ -86,7 +98,9 @@ function openProfile(settings, input) {
       'aria-label': 'Close', html: iconSvg('close'), onclick: () => dialog.close() })),
     h('div', { class: 'profile-scroll' },
       h('div', { class: 'identity' }, rotate, field(h('label', { for: nickname.id }, 'Display name'), nickname)),
-      field('Appearance', face), field('Hairstyle', cut),
+      field('Appearance', face),
+      field('Accessories', h('div', { class: 'accessories', role: 'group', 'aria-label': 'Accessories' }, gear)),
+      field('Hairstyle', cut),
       swatches('color', 'Hair colour', HAIR_COLORS, ['Black', 'Brown', 'Auburn', 'Blond', 'Silver', 'Plum']),
       swatches('tone', 'Skin tone', TONES, TONES.map((_, i) => 'Tone ' + (i + 1))),
       field('Facial hair', grooming)),

@@ -1,3 +1,4 @@
+import { handset } from './tableMoods.js';
 import { cleanAvatar, TONES, botAvatar } from '../config/avatar.js';
 import { drawPortrait } from './portrait.js';
 // Procedural stick-figure players.
@@ -117,7 +118,7 @@ export class Stickman {
       this.accent = accentFor(id);
     }
     const seed = Number.isInteger(info.avatar?.seed) ? info.avatar.seed : this.seed;
-    this.avatar = info.avatar?.face ? cleanAvatar(info.avatar) : botAvatar(seed);
+    this.avatar = info.avatar?.face ? cleanAvatar(info.avatar) : botAvatar(seed, undefined, info.kind === 'bot' ? info.name : '');
     this.skin = TONES[this.avatar.tone];
     this.name = info.name || '';
     this.profile = info.profile || null;
@@ -238,6 +239,11 @@ export class Stickman {
         tx = lerp(rx, H.x, H.w);
         ty = lerp(ry, H.y, H.w) - H.lift * b;
       }
+      if (this.phone && !w) {
+        const phone=handset(sk,t);
+        tx=phone.x+(i ? .21 : -.26)*phone.side*b;
+        ty=phone.y+(i ? .21-.19*phone.tap : .18)*b;
+      }
       if (this.cheer > 0) {
         const side = view === 'side' ? (i === 0 ? -0.3 : 0.5) * facing : i === 0 ? -1 : 1;
         const wave = Math.sin(t * 9 + i * 1.7) * 0.18 * b;
@@ -253,7 +259,7 @@ export class Stickman {
       else solveArm(s.x, s.y, tx, ty, l1, l2, i === 0 ? -1 : 1, view === 'back' ? 0.15 : 0.25, sk.arms[i]);
       // Back views at rest (QA-15): the elbow lies on the rail out to the side, so the forearm runs along the
       // rail to the hand (arms resting on the table, not raised). Blends out as the hand is used.
-      if (S.restElbow && view === 'back' && !w) {
+      if (S.restElbow && view === 'back' && !w && !this.phone) {
         const r = (1 - H.w) * (1 - this.cheer);
         if (r > 0) {
           const E = S.restElbow[i], A = sk.arms[i];
@@ -287,6 +293,7 @@ export class Stickman {
 
   /** Torso, legs, head, face and hat. Arms are drawn separately (they go over the felt). */
   drawBody(ctx, opts = {}) {
+    if ((this.reactionHidden || this.sobbing!=null) && !this.walk) return;
     const sk = this.sk, b = sk.b;
     const a = this.alpha * (1 - 0.45 * this.dim);
     if (a <= 0.01) return;
@@ -389,6 +396,7 @@ export class Stickman {
   }
 
   drawArms(ctx) {
+    if ((this.reactionHidden || this.sobbing!=null) && !this.walk) return;
     const sk = this.sk, b = sk.b;
     const a = this.alpha * (1 - 0.45 * this.dim);
     if (a <= 0.01) return;

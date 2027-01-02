@@ -152,9 +152,15 @@ export class ClientSession extends Emitter {
 
   setReady(ready) { this._send({ type: 'ready', ready: !!ready }); }
 
+  rebuy(offerId, accept) {
+    return this.state === 'game' && this._send({ type:'rebuy', offerId, accept });
+  }
+
   sendAction(handNo, turnId, action) { return this._send({ type: 'action', handNo, turnId, action }); }
 
   ack(seq) { if (Number.isSafeInteger(seq) && seq > 0) this._send({ type: 'ack', seq }); }
+
+  setAway(on) { return this._send({ type:'away', on }); }
 
   react(kind, targetId = null) {
     return this._send({ type: 'reaction', kind, targetId });
@@ -213,12 +219,17 @@ export class ClientSession extends Emitter {
         this.result = null;
         this.speed = Number.isFinite(m.game.speed) ? m.game.speed : this.speed;
         this._setState('game');
+        this.tablePresence = [];
         this.emit('start', m.game, { rejoin: false });
         break;
       case 'welcome': case 'event': case 'tevent': case 'status': case 'turn':
         this.emit('stream', m);
         break;
-      case 'presence': this.emit('presence', m.players); break;
+      case 'rebuy': this.emit('rebuy', m); break;
+      case 'presence':
+        this.tablePresence = m.players;
+        this.emit('presence', m.players);
+        break;
       case 'reaction': this.emit('reaction', m); break;
       case 'chat': this.emit('chat', m); break;
       case 'speed': this.speed = m.speed; this.emit('speed', m.speed); break;
@@ -410,7 +421,10 @@ export class ClientGame extends Emitter {
       if (this.destroyed) return;
       this.renderer = r || null;
       this.view.renderer = this.renderer;
-      if (this.renderer) this.renderer.setSpeed(this._speed());
+      if (this.renderer) {
+        this.renderer.setSpeed(this._speed());
+        this.session.emit?.('rendererReady');
+      }
     }).catch((err) => console.error('[net] the table renderer failed to load; continuing without animations', err));
   }
 
